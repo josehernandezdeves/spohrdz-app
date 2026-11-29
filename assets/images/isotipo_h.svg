@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="512" height="512" viewBox="0 0 512 512">
+  <defs>
+    <filter id="filter-1" filterUnits="userSpaceOnUse" x="350.75" y="206.75" width="43.5" height="98.5" color-interpolation-filters="sRGB"><feComponentTransfer in="SourceAlpha"><feFuncA type="linear" slope="255"/></feComponentTransfer><feMorphology operator="dilate" radius="0.25"/><feGaussianBlur stdDeviation="5" result="glow"/><feFlood flood-color="#2b303c" flood-opacity="0.2"/><feComposite in2="glow" operator="in" result="paint"/><feMerge><feMergeNode in="paint"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+    <filter id="filter-2" filterUnits="userSpaceOnUse" x="365.75" y="180.75" width="43.5" height="150.5" color-interpolation-filters="sRGB"><feComponentTransfer in="SourceAlpha"><feFuncA type="linear" slope="255"/></feComponentTransfer><feMorphology operator="dilate" radius="0.25"/><feGaussianBlur stdDeviation="5" result="glow"/><feFlood flood-color="#2b303c" flood-opacity="0.2"/><feComposite in2="glow" operator="in" result="paint"/><feMerge><feMergeNode in="paint"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+    <filter id="filter-3" filterUnits="userSpaceOnUse" x="380.75" y="214.75" width="43.5" height="82.5" color-interpolation-filters="sRGB"><feComponentTransfer in="SourceAlpha"><feFuncA type="linear" slope="255"/></feComponentTransfer><feMorphology operator="dilate" radius="0.25"/><feGaussianBlur stdDeviation="5" result="glow"/><feFlood flood-color="#2b303c" flood-opacity="0.2"/><feComposite in2="glow" operator="in" result="paint"/><feMerge><feMergeNode in="paint"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+    <filter id="filter-4" filterUnits="userSpaceOnUse" x="395.75" y="196.75" width="43.5" height="118.5" color-interpolation-filters="sRGB"><feComponentTransfer in="SourceAlpha"><feFuncA type="linear" slope="255"/></feComponentTransfer><feMorphology operator="dilate" radius="0.25"/><feGaussianBlur stdDeviation="5" result="glow"/><feFlood flood-color="#2b303c" flood-opacity="0.2"/><feComposite in2="glow" operator="in" result="paint"/><feMerge><feMergeNode in="paint"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+    <filter id="filter-5" filterUnits="userSpaceOnUse" x="158.75" y="154.75" width="126.5" height="202.5" color-interpolation-filters="sRGB"><feComponentTransfer in="SourceAlpha"><feFuncA type="linear" slope="255"/></feComponentTransfer><feMorphology operator="dilate" radius="0.25"/><feGaussianBlur stdDeviation="7" result="glow"/><feFlood flood-color="#2b303c" flood-opacity="0.45"/><feComposite in2="glow" operator="in" result="paint"/><feMerge><feMergeNode in="paint"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+    <filter id="filter-6" filterUnits="userSpaceOnUse" x="236.75" y="154.75" width="118.5" height="202.5" color-interpolation-filters="sRGB"><feComponentTransfer in="SourceAlpha"><feFuncA type="linear" slope="255"/></feComponentTransfer><feMorphology operator="dilate" radius="0.25"/><feGaussianBlur stdDeviation="7" result="glow"/><feFlood flood-color="#2b303c" flood-opacity="0.45"/><feComposite in2="glow" operator="in" result="paint"/><feMerge><feMergeNode in="paint"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+  </defs>
+  <title>Isotipo H</title>
+  <g id="Artboard_Fill" data-name="Artboard Fill">
+    <rect x="0" y="0" width="512" height="512" fill="#0b0b12"/>
+  </g>
+  <g id="Layer_1" data-name="Layer 1">
+    <path id="GX_Main_Arc_Base" data-name="GX Main Arc Base" d="M235.041 81.244 C281.745 75.673 330.454 88.758 369.1 121.2 L350.8 154.9 C319.35 128.499 279.014 119.19 241.356 126.302 Z M136.215 126.99 C162.465 102.587 194.575 87.577 228.038 82.221 L234.426 127.804 C211.252 133.481 189.387 145.485 171.608 163.656 Z M127.932 135.212 C129.02 134.06 130.12 132.924 131.231 131.807 L166.883 168.742 C150.732 187.056 140.518 208.757 136.241 231.353 L83.242 221.993 C89.432 190.429 104.329 160.226 127.932 135.212 Z M96.248 330.078 C81.471 298.224 76.737 262.882 82.046 228.793 L135.134 238.17 C132.006 261.227 134.976 284.949 144.044 306.745 L144.044 306.745 L96.248 330.078 Z M99.269 336.267 L146.857 313.036 C152.62 325.062 160.308 336.4 169.924 346.591 C177.105 354.201 184.988 360.776 193.381 366.305 L170.308 409.806 C154.936 401.245 140.613 390.227 127.932 376.788 C116.242 364.399 106.687 350.737 99.269 336.267 Z M278.03 387.452 C303.971 385.082 329.436 375.035 350.8 357.1 L369.1 390.8 C343.887 411.966 314.39 424.892 283.962 429.774 Z M176.469 413.078 L199.322 369.994 C221.237 382.808 246.162 388.84 270.954 387.908 L276.959 430.754 L276.959 430.754 C242.74 434.844 207.674 428.861 176.469 413.078 Z" fill="#c9243b"/>
+    <g filter="url(#filter-1)">
+      <path id="Signal_Bar_1" data-name="Signal Bar 1" d="M372.5 224 L372.5 224 C374.985 224 377 226.015 377 228.5 L377 283.5 C377 285.985 374.985 288 372.5 288 L372.5 288 C370.015 288 368 285.985 368 283.5 L368 228.5 C368 226.015 370.015 224 372.5 224 Z" fill="#2b303c"/>
+    </g>
+    <g filter="url(#filter-2)">
+      <path id="Signal_Bar_2" data-name="Signal Bar 2" d="M387.5 198 L387.5 198 C389.985 198 392 200.015 392 202.5 L392 309.5 C392 311.985 389.985 314 387.5 314 L387.5 314 C385.015 314 383 311.985 383 309.5 L383 202.5 C383 200.015 385.015 198 387.5 198 Z" fill="#2b303c"/>
+    </g>
+    <g filter="url(#filter-3)">
+      <path id="Signal_Bar_3" data-name="Signal Bar 3" d="M402.5 232 L402.5 232 C404.985 232 407 234.015 407 236.5 L407 275.5 C407 277.985 404.985 280 402.5 280 L402.5 280 C400.015 280 398 277.985 398 275.5 L398 236.5 C398 234.015 400.015 232 402.5 232 Z" fill="#2b303c"/>
+    </g>
+    <g filter="url(#filter-4)">
+      <path id="Signal_Bar_4" data-name="Signal Bar 4" d="M417.5 214 L417.5 214 C419.985 214 422 216.015 422 218.5 L422 293.5 C422 295.985 419.985 298 417.5 298 L417.5 298 C415.015 298 413 295.985 413 293.5 L413 218.5 C413 216.015 415.015 214 417.5 214 Z" fill="#2b303c"/>
+    </g>
+    <g filter="url(#filter-5)">
+      <polygon id="H_Left" data-name="H Left" points="208,178 238,178 227,242 262,242 250,270 222,270 212,334 182,334" fill="#ffffff"/>
+    </g>
+    <g filter="url(#filter-6)">
+      <polygon id="H_Right" data-name="H Right" points="302,178 332,178 306,334 276,334 287,270 260,270 272,242 291,242" fill="#ffffff"/>
+    </g>
+  </g>
+</svg>
