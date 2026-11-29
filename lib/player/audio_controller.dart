@@ -296,8 +296,22 @@ class SpohrdzAudioHandler extends BaseAudioHandler with SeekHandler {
 
   @override
   Future<void> stop() async {
+    if (_outgoingPlayer != null) {
+      final stale = _outgoingPlayer!;
+      _outgoingPlayer = null;
+      try {
+        await stale.stop();
+        await stale.dispose();
+      } catch (_) {}
+    }
     await player.stop();
     await super.stop();
+  }
+
+  @override
+  Future<void> onTaskRemoved() async {
+    await stop();
+    await super.onTaskRemoved();
   }
 
   @override
@@ -325,6 +339,7 @@ class PlayerController extends ChangeNotifier {
   bool _shuffle = false;
   bool _repeatOne = false;
   String? _errorMessage;
+  String? _statusMessage;
   final Set<String> _downloadingIds = {};
 
   final ValueNotifier<Duration> positionNotifier = ValueNotifier(Duration.zero);
@@ -427,10 +442,15 @@ class PlayerController extends ChangeNotifier {
   Duration get position => positionNotifier.value;
   Duration get duration => durationNotifier.value;
   String? get errorMessage => _errorMessage;
+  String? get statusMessage => _statusMessage;
   bool isDownloading(String trackId) => _downloadingIds.contains(trackId);
 
   void clearError() {
     _errorMessage = null;
+  }
+
+  void clearStatus() {
+    _statusMessage = null;
   }
 
   // Audio FX getters & setters
@@ -755,6 +775,7 @@ class PlayerController extends ChangeNotifier {
   Future<Track?> downloadOffline(Track track) async {
     if (_downloadingIds.contains(track.id)) return null;
     _downloadingIds.add(track.id);
+    _errorMessage = null;
     notifyListeners();
     try {
       final updated = await RustEngine.instance.downloadTrack(track);
@@ -763,7 +784,12 @@ class PlayerController extends ChangeNotifier {
           _queue[i] = updated;
         }
       }
+      _statusMessage = '"${track.title}" guardada en Biblioteca -> Offline';
       return updated;
+    } catch (e) {
+      final shortErr = e.toString().replaceAll('Exception: ', '');
+      _errorMessage = 'No se pudo descargar "${track.title}": $shortErr';
+      return null;
     } finally {
       _downloadingIds.remove(track.id);
       notifyListeners();

@@ -51,7 +51,9 @@ pub async fn cache_stream_to_file(
     };
     let out_path = dir.join(format!("{}.{}", video_id, ext));
 
-    let mut req = client.get(&stream.url);
+    let mut req = client
+        .get(&stream.url)
+        .timeout(std::time::Duration::from_secs(90));
     for (k, v) in &stream.headers {
         req = req.header(k, v);
     }
@@ -112,7 +114,9 @@ pub async fn download_track_offline(
     let audio_path = audio_dir.join(format!("{}.{}", track.id, ext));
 
     // 2. Download audio bytes with strict HTTP status + size validation
-    let mut req = client.get(&stream.url);
+    let mut req = client
+        .get(&stream.url)
+        .timeout(std::time::Duration::from_secs(90));
     for (k, v) in &stream.headers {
         req = req.header(k, v);
     }

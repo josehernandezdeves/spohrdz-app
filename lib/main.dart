@@ -147,11 +147,12 @@ class MainShell extends StatefulWidget {
 class _MainShellState extends State<MainShell> {
   int _tabIndex = 0;
   String? _lastShownError;
+  String? _lastShownStatus;
 
   @override
   void initState() {
     super.initState();
-    widget.player.addListener(_handlePlayerError);
+    widget.player.addListener(_handlePlayerMessages);
     Future.delayed(const Duration(seconds: 2), _checkGitHubUpdate);
   }
 
@@ -164,13 +165,14 @@ class _MainShellState extends State<MainShell> {
 
   @override
   void dispose() {
-    widget.player.removeListener(_handlePlayerError);
+    widget.player.removeListener(_handlePlayerMessages);
     super.dispose();
   }
 
-  void _handlePlayerError() {
+  void _handlePlayerMessages() {
+    if (!mounted) return;
     final err = widget.player.errorMessage;
-    if (err != null && err != _lastShownError && mounted) {
+    if (err != null && err != _lastShownError) {
       _lastShownError = err;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -183,6 +185,21 @@ class _MainShellState extends State<MainShell> {
         ),
       );
       widget.player.clearError();
+    }
+    final status = widget.player.statusMessage;
+    if (status != null && status != _lastShownStatus) {
+      _lastShownStatus = status;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(status, style: TextStyle(color: widget.theme.effectiveText)),
+          backgroundColor: widget.theme.effectiveSurface.withValues(alpha: 0.95),
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+          margin: const EdgeInsets.fromLTRB(16, 0, 16, 140),
+          duration: const Duration(seconds: 3),
+        ),
+      );
+      widget.player.clearStatus();
     }
   }
 
