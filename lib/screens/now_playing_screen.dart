@@ -36,7 +36,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
   bool _loadingLyrics = false;
   String? _loadedLyricsTrackId;
   final ScrollController _lyricsScrollController = ScrollController();
-  int _activeLyricIndex = -1;
+  final ValueNotifier<int> _activeLyricIndexNotifier = ValueNotifier<int>(-1);
 
   String _fmt(Duration d) {
     final m = d.inMinutes;
@@ -59,6 +59,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
   @override
   void dispose() {
     _lyricsScrollController.dispose();
+    _activeLyricIndexNotifier.dispose();
     super.dispose();
   }
 
@@ -67,7 +68,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
     if (_loadedLyricsTrackId == track.id) return;
     _loadedLyricsTrackId = track.id;
     _lyrics = null;
-    _activeLyricIndex = -1;
+    _activeLyricIndexNotifier.value = -1;
     _loadingLyrics = true;
 
     LyricsService.instance.fetchLyrics(track).then((data) {
@@ -96,16 +97,16 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
       }
     }
 
-    if (idx != _activeLyricIndex) {
-      _activeLyricIndex = idx;
+    if (idx != _activeLyricIndexNotifier.value) {
+      _activeLyricIndexNotifier.value = idx;
       if (_lyricsScrollController.hasClients && idx >= 0) {
-        final targetOffset = (idx * 52.0 - 100.0).clamp(
+        final targetOffset = (idx * 50.0 - 110.0).clamp(
           0.0,
           _lyricsScrollController.position.maxScrollExtent,
         );
         _lyricsScrollController.animateTo(
           targetOffset,
-          duration: const Duration(milliseconds: 300),
+          duration: const Duration(milliseconds: 320),
           curve: Curves.easeOutCubic,
         );
       }
@@ -476,7 +477,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                             ),
                             _ActionChip(
                               icon: LucideIcons.listMusic,
-                              label: 'Cola (${widget.player.queue.length})',
+                              label: 'Cola',
                               color: text,
                               onTap: () => _showQueueSheet(context),
                             ),
@@ -678,34 +679,59 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
 
     if (_lyrics!.isSynced) {
       final lines = _lyrics!.lines;
-      return ListView.builder(
-        controller: _lyricsScrollController,
-        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
-        itemCount: lines.length,
-        itemBuilder: (context, i) {
-          final line = lines[i];
-          final isActive = i == _activeLyricIndex;
+      return ValueListenableBuilder<int>(
+        valueListenable: _activeLyricIndexNotifier,
+        builder: (context, activeIdx, _) {
+          return ListView.builder(
+            controller: _lyricsScrollController,
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 22),
+            itemCount: lines.length,
+            itemBuilder: (context, i) {
+              final line = lines[i];
+              final isActive = i == activeIdx;
 
-          return GestureDetector(
-            onTap: () {
-              widget.player.seekTo(line.time);
+              return GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () {
+                  widget.player.seekTo(line.time);
+                },
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 250),
+                  curve: Curves.easeOut,
+                  margin: EdgeInsets.symmetric(vertical: isActive ? 6 : 3),
+                  padding: EdgeInsets.symmetric(
+                    vertical: isActive ? 8 : 3,
+                    horizontal: isActive ? 10 : 4,
+                  ),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(10),
+                    color: isActive ? Colors.white.withValues(alpha: 0.10) : Colors.transparent,
+                  ),
+                  child: AnimatedDefaultTextStyle(
+                    duration: const Duration(milliseconds: 250),
+                    curve: Curves.easeOut,
+                    style: TextStyle(
+                      fontSize: isActive ? 22 : 16.5,
+                      fontWeight: isActive ? FontWeight.w800 : FontWeight.w500,
+                      color: isActive ? Colors.white : text.withValues(alpha: 0.35),
+                      height: 1.35,
+                      shadows: isActive
+                          ? [
+                              BoxShadow(
+                                color: accent.withValues(alpha: 0.45),
+                                blurRadius: 16,
+                                offset: const Offset(0, 2),
+                              ),
+                            ]
+                          : null,
+                    ),
+                    child: Text(
+                      line.text.isEmpty ? '♪' : line.text,
+                    ),
+                  ),
+                ),
+              );
             },
-            child: AnimatedPadding(
-              duration: const Duration(milliseconds: 250),
-              padding: EdgeInsets.symmetric(vertical: isActive ? 8 : 5),
-              child: AnimatedDefaultTextStyle(
-                duration: const Duration(milliseconds: 250),
-                style: TextStyle(
-                  fontSize: isActive ? 21 : 16.5,
-                  fontWeight: isActive ? FontWeight.w800 : FontWeight.w500,
-                  color: isActive ? Colors.white : text.withValues(alpha: 0.38),
-                  height: 1.35,
-                ),
-                child: Text(
-                  line.text.isEmpty ? '♪' : line.text,
-                ),
-              ),
-            ),
           );
         },
       );
@@ -889,18 +915,30 @@ class _ActionChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(12),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, color: color, size: 17),
-            const SizedBox(width: 4),
-            Text(label, style: TextStyle(color: color, fontSize: 11.5, fontWeight: FontWeight.w600)),
-          ],
+    return Expanded(
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(12),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 2),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, color: color, size: 20),
+              const SizedBox(height: 3),
+              Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: color,
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
