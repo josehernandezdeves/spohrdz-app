@@ -124,8 +124,22 @@ pub async fn extract_palette(
     }
 
     if !cover_url.is_empty() {
-        let bytes = client.get(cover_url).send().await?.bytes().await?;
-        return extract_palette_from_bytes(&bytes);
+        let resp = client
+            .get(cover_url)
+            .header("User-Agent", "Mozilla/5.0 (Linux; Android 13; Mobile)")
+            .timeout(std::time::Duration::from_secs(5))
+            .send()
+            .await;
+
+        if let Ok(r) = resp {
+            if r.status().is_success() {
+                if let Ok(bytes) = r.bytes().await {
+                    if let Ok(pal) = extract_palette_from_bytes(&bytes) {
+                        return Ok(pal);
+                    }
+                }
+            }
+        }
     }
 
     Ok(CoverPalette {

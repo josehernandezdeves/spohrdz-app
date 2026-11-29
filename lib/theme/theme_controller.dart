@@ -228,6 +228,13 @@ class ThemeController extends ChangeNotifier {
     return _config.accentColor;
   }
 
+  Color get effectiveDominant {
+    if (_config.adaptiveFromCover && _dynamicPalette != null) {
+      return hexToColor(_dynamicPalette!.dominantHex, fallback: _config.surfaceColor);
+    }
+    return _config.surfaceColor;
+  }
+
   Color get effectiveText => _config.textColor;
   Color get secondaryText => _config.textColor.withValues(alpha: 0.66);
 

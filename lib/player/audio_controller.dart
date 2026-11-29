@@ -351,6 +351,7 @@ class PlayerController extends ChangeNotifier {
   String _eqPreset = 'Plano';
   double _loudnessGain = 0.0; // 0.0 .. 1.0 (0..10 dB)
   double _playbackSpeed = 1.0;
+  bool _smartAutoplay = true;
   Timer? _sleepTimer;
   DateTime? _sleepEndTime;
 
@@ -383,6 +384,7 @@ class PlayerController extends ChangeNotifier {
       if ((p.inMilliseconds - positionNotifier.value.inMilliseconds).abs() >= 250 ||
           p == Duration.zero) {
         positionNotifier.value = p;
+        _checkPredictivePreload(p);
         _checkCrossfadeTrigger(p);
       }
     };
@@ -397,6 +399,21 @@ class PlayerController extends ChangeNotifier {
     };
   }
 
+  void _checkPredictivePreload(Duration pos) {
+    if (_repeatOne || !_isPlaying || _isLoadingTrack) return;
+    final dur = durationNotifier.value;
+    final totalSec = dur.inSeconds > 0 ? dur.inSeconds : (currentTrack?.durationSec ?? 0);
+    if (totalSec < 15) return;
+
+    final remainingSec = totalSec - pos.inSeconds;
+    final progress = totalSec > 0 ? (pos.inSeconds / totalSec) : 0.0;
+
+    // Trigger predictive preload when remaining time is <= 25 seconds OR song is > 65% played
+    if ((remainingSec <= 25 || progress >= 0.65) && !_preResolvingNext) {
+      _preResolveNextTrack();
+    }
+  }
+
   void _checkCrossfadeTrigger(Duration pos) {
     final cfSec = audioHandler.crossfadeSec;
     if (cfSec <= 0 || _repeatOne || !_isPlaying || _isLoadingTrack) return;
@@ -405,12 +422,7 @@ class PlayerController extends ChangeNotifier {
 
     final remainingSec = (dur.inMilliseconds - pos.inMilliseconds) / 1000.0;
 
-    // 1. Pre-resolve next track URL 8 seconds before crossfade starts so transition is instant
-    if (remainingSec <= cfSec + 8.0 && remainingSec > cfSec && !_preResolvingNext) {
-      _preResolveNextTrack();
-    }
-
-    // 2. Trigger true overlapping crossfade when reaching the crossfade window
+    // Trigger true overlapping crossfade when reaching the crossfade window
     if (remainingSec <= cfSec && remainingSec > 0.4 && !_crossfadeTriggeredForCurrent) {
       _crossfadeTriggeredForCurrent = true;
       next(fromCompletion: true, useCrossfade: true);
@@ -418,14 +430,35 @@ class PlayerController extends ChangeNotifier {
   }
 
   Future<void> _preResolveNextTrack() async {
-    if (_queue.isEmpty || _currentIndex + 1 >= _queue.length) return;
-    final nextTrack = _queue[_currentIndex + 1];
-    if (_preResolvedTrackId == nextTrack.id && _preResolvedStream != null) return;
+    if (_queue.isEmpty) return;
+    Track? candidate;
+    if (_currentIndex + 1 < _queue.length) {
+      candidate = _queue[_currentIndex + 1];
+    } else if (_smartAutoplay && currentTrack != null) {
+      try {
+        final recs = await RustEngine.instance.getRecommendations(currentTrack, limit: 6);
+        for (final r in recs) {
+          if (!_queue.any((q) => q.id == r.id)) {
+            _queue.add(r);
+          }
+        }
+        if (_currentIndex + 1 < _queue.length) {
+          candidate = _queue[_currentIndex + 1];
+          notifyListeners();
+        }
+      } catch (_) {}
+    }
+
+    if (candidate == null) return;
+    if (_preResolvedTrackId == candidate.id && _preResolvedStream != null) return;
+
     _preResolvingNext = true;
     try {
-      final stream = await RustEngine.instance.resolveStream(nextTrack.id);
-      _preResolvedTrackId = nextTrack.id;
+      final stream = await RustEngine.instance.resolveStream(candidate.id);
+      _preResolvedTrackId = candidate.id;
       _preResolvedStream = stream;
+      // Pre-warm audio cache silently in background for zero-latency start
+      unawaited(RustEngine.instance.cacheAudio(candidate.id));
     } catch (_) {} finally {
       _preResolvingNext = false;
     }
@@ -460,6 +493,7 @@ class PlayerController extends ChangeNotifier {
   int get fadeDurationMs => audioHandler.fadeDurationMs;
   int get crossfadeSec => audioHandler.crossfadeSec;
   double get playbackSpeed => _playbackSpeed;
+  bool get smartAutoplay => _smartAutoplay;
   DateTime? get sleepEndTime => _sleepEndTime;
   AndroidEqualizer get equalizer => audioHandler.equalizer;
 
@@ -470,6 +504,7 @@ class PlayerController extends ChangeNotifier {
     _eqEnabled = prefs.getBool('fx_eq_enabled') ?? false;
     _eqPreset = prefs.getString('fx_eq_preset') ?? 'Plano';
     _loudnessGain = prefs.getDouble('fx_loudness') ?? 0.0;
+    _smartAutoplay = prefs.getBool('player_smart_autoplay') ?? true;
 
     try {
       await audioHandler.equalizer.setEnabled(_eqEnabled);
@@ -550,6 +585,20 @@ class PlayerController extends ChangeNotifier {
       await audioHandler.player.setSpeed(_playbackSpeed);
     } catch (_) {}
     notifyListeners();
+  }
+
+  Future<void> setSmartAutoplay(bool enabled) async {
+    _smartAutoplay = enabled;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('player_smart_autoplay', enabled);
+    if (enabled) {
+      _prefetchRadioIfNeeded();
+    }
+  }
+
+  Future<void> toggleSmartAutoplay() async {
+    await setSmartAutoplay(!_smartAutoplay);
   }
 
   void setSleepTimer(int? minutes) {
@@ -707,6 +756,10 @@ class PlayerController extends ChangeNotifier {
       _currentIndex++;
     } else {
       // Autoplay recommendations when reaching the end of the queue
+      if (!_smartAutoplay) {
+        audioHandler.pause();
+        return;
+      }
       final curr = currentTrack;
       try {
         final recs = await RustEngine.instance.getRecommendations(curr, limit: 8);
@@ -807,6 +860,7 @@ class PlayerController extends ChangeNotifier {
   }
 
   Future<void> _prefetchRadioIfNeeded() async {
+    if (!_smartAutoplay) return;
     if (_queue.length - _currentIndex <= 2 && currentTrack != null) {
       try {
         final recs = await RustEngine.instance.getRecommendations(currentTrack, limit: 6);
