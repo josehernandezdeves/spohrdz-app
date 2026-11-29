@@ -19,8 +19,11 @@ import 'screens/now_playing_screen.dart';
 import 'screens/onboarding_screen.dart';
 import 'screens/search_screen.dart';
 import 'screens/theme_studio_screen.dart';
+import 'services/discord_rpc_service.dart';
+import 'services/p2p_sync_service.dart';
 import 'theme/theme_controller.dart';
 import 'widgets/glass_widgets.dart';
+import 'widgets/sync_pairing_sheet.dart';
 
 late SpohrdzAudioHandler _audioHandler;
 
@@ -33,15 +36,18 @@ Future<void> main() async {
 
   final dir = await getApplicationDocumentsDirectory();
   await RustEngine.instance.init(dir.path);
+  if (Platform.isWindows) {
+    await DiscordRpcService.instance.init();
+  }
 
   _audioHandler = await AudioService.init(
     builder: () => SpohrdzAudioHandler(),
     config: const AudioServiceConfig(
-      androidNotificationChannelId: 'com.spohrdz.audio',
+      androidNotificationChannelId: 'com.spohrdz.audio.v2',
       androidNotificationChannelName: 'Spohrdz Reproductor',
-      androidNotificationChannelDescription: 'Controles multimedia de Spohrdz',
-      androidNotificationOngoing: false,
-      androidStopForegroundOnPause: false,
+      androidNotificationChannelDescription: 'Controles multimedia y reproducción de Spohrdz',
+      androidNotificationOngoing: true,
+      androidStopForegroundOnPause: true,
       androidNotificationIcon: 'mipmap/ic_launcher',
       androidShowNotificationBadge: true,
     ),
@@ -323,12 +329,68 @@ class _MainShellState extends State<MainShell> {
 
   @override
   Widget build(BuildContext context) {
+    final screenWidth = MediaQuery.of(context).size.width;
+    final isDesktop = screenWidth >= 750;
+
     return AnimatedBuilder(
       animation: Listenable.merge([widget.theme, widget.player]),
       builder: (context, _) {
         final theme = widget.theme;
         final cfg = theme.config;
         final curr = widget.player.currentTrack;
+
+        if (isDesktop) {
+          return Scaffold(
+            backgroundColor: theme.effectiveBackground,
+            body: Column(
+              children: [
+                Expanded(
+                  child: Row(
+                    children: [
+                      _DesktopSidebar(
+                        tabIndex: _tabIndex,
+                        theme: theme,
+                        onTabSelected: (i) => setState(() => _tabIndex = i),
+                        onOpenSync: () => SyncPairingSheet.show(context, theme),
+                      ),
+                      Expanded(
+                        child: IndexedStack(
+                          index: _tabIndex,
+                          children: [
+                            HomeScreen(
+                              theme: theme,
+                              player: widget.player,
+                              onNavigateTab: (i) => setState(() => _tabIndex = i),
+                              onOpenTrackMenu: _openTrackMenu,
+                              onOpenTasteSurvey: widget.onOpenTasteSurvey,
+                            ),
+                            SearchScreen(
+                              theme: theme,
+                              player: widget.player,
+                              onOpenTrackMenu: _openTrackMenu,
+                            ),
+                            LibraryScreen(
+                              theme: theme,
+                              player: widget.player,
+                              onOpenTrackMenu: _openTrackMenu,
+                            ),
+                            ThemeStudioScreen(theme: theme, player: widget.player),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                _DesktopBottomBar(
+                  track: curr,
+                  theme: theme,
+                  player: widget.player,
+                  onOpenTrackMenu: _openTrackMenu,
+                ),
+              ],
+            ),
+          );
+        }
 
         return Scaffold(
           backgroundColor: theme.effectiveBackground,
@@ -636,6 +698,409 @@ class _NavItem extends StatelessWidget {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _DesktopSidebar extends StatelessWidget {
+  final int tabIndex;
+  final ThemeController theme;
+  final ValueChanged<int> onTabSelected;
+  final VoidCallback onOpenSync;
+
+  const _DesktopSidebar({
+    required this.tabIndex,
+    required this.theme,
+    required this.onTabSelected,
+    required this.onOpenSync,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final text = theme.effectiveText;
+    final sub = theme.secondaryText;
+    final accent = theme.effectiveAccent;
+    final sync = P2pSyncService.instance;
+
+    return Container(
+      width: 220,
+      decoration: BoxDecoration(
+        color: theme.effectiveSurface.withValues(alpha: 0.75),
+        border: Border(right: BorderSide(color: text.withValues(alpha: 0.08))),
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: accent.withValues(alpha: 0.2),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Icon(LucideIcons.music2, color: accent, size: 22),
+              ),
+              const SizedBox(width: 10),
+              Text(
+                'Spohrdz',
+                style: TextStyle(
+                  color: text,
+                  fontSize: 20,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -0.5,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 28),
+          _DesktopNavItem(
+            icon: LucideIcons.house,
+            label: 'Inicio',
+            active: tabIndex == 0,
+            theme: theme,
+            onTap: () => onTabSelected(0),
+          ),
+          const SizedBox(height: 4),
+          _DesktopNavItem(
+            icon: LucideIcons.search,
+            label: 'Buscar',
+            active: tabIndex == 1,
+            theme: theme,
+            onTap: () => onTabSelected(1),
+          ),
+          const SizedBox(height: 4),
+          _DesktopNavItem(
+            icon: LucideIcons.library,
+            label: 'Tu Biblioteca',
+            active: tabIndex == 2,
+            theme: theme,
+            onTap: () => onTabSelected(2),
+          ),
+          const SizedBox(height: 4),
+          _DesktopNavItem(
+            icon: LucideIcons.palette,
+            label: 'Ajustes y Tema',
+            active: tabIndex == 3,
+            theme: theme,
+            onTap: () => onTabSelected(3),
+          ),
+          const Spacer(),
+          AnimatedBuilder(
+            animation: sync,
+            builder: (ctx, _) {
+              final isConnected = sync.isConnected;
+              return InkWell(
+                onTap: onOpenSync,
+                borderRadius: BorderRadius.circular(12),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: isConnected
+                        ? const Color(0xFF10B981).withValues(alpha: 0.15)
+                        : text.withValues(alpha: 0.05),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: isConnected
+                          ? const Color(0xFF10B981).withValues(alpha: 0.4)
+                          : text.withValues(alpha: 0.1),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        LucideIcons.wifi,
+                        size: 18,
+                        color: isConnected ? const Color(0xFF10B981) : sub,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          isConnected
+                              ? (sync.connectedPeerName ?? 'Sincronizado')
+                              : 'Wi-Fi P2P Sync',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: isConnected ? const Color(0xFF10B981) : text,
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      if (isConnected)
+                        Container(
+                          width: 8,
+                          height: 8,
+                          decoration: const BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: Color(0xFF10B981),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _DesktopNavItem extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final bool active;
+  final ThemeController theme;
+  final VoidCallback onTap;
+
+  const _DesktopNavItem({
+    required this.icon,
+    required this.label,
+    required this.active,
+    required this.theme,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = theme.effectiveAccent;
+    final text = theme.effectiveText;
+    final sub = theme.secondaryText;
+
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(10),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+          color: active ? accent.withValues(alpha: 0.16) : Colors.transparent,
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Row(
+          children: [
+            Icon(icon, size: 20, color: active ? accent : sub),
+            const SizedBox(width: 12),
+            Text(
+              label,
+              style: TextStyle(
+                color: active ? text : sub,
+                fontSize: 14,
+                fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _DesktopBottomBar extends StatelessWidget {
+  final Track? track;
+  final ThemeController theme;
+  final PlayerController player;
+  final void Function(Track) onOpenTrackMenu;
+
+  const _DesktopBottomBar({
+    required this.track,
+    required this.theme,
+    required this.player,
+    required this.onOpenTrackMenu,
+  });
+
+  String _formatTime(Duration d) {
+    final m = d.inMinutes;
+    final s = d.inSeconds % 60;
+    return '$m:${s.toString().padLeft(2, '0')}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = theme.effectiveAccent;
+    final text = theme.effectiveText;
+    final sub = theme.secondaryText;
+
+    return Container(
+      height: 86,
+      decoration: BoxDecoration(
+        color: theme.effectiveSurface.withValues(alpha: 0.94),
+        border: Border(top: BorderSide(color: text.withValues(alpha: 0.08))),
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: 20),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 260,
+            child: track != null
+                ? Row(
+                    children: [
+                      TrackArtwork(track: track!, size: 52, radius: 8, theme: theme),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              track!.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(color: text, fontWeight: FontWeight.w700, fontSize: 13.5),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              track!.artist,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(color: sub, fontSize: 12),
+                            ),
+                          ],
+                        ),
+                      ),
+                      IconButton(
+                        icon: Icon(
+                          track!.isLiked ? LucideIcons.heart : LucideIcons.heart,
+                          size: 18,
+                          color: track!.isLiked ? const Color(0xFFEF4444) : sub,
+                        ),
+                        onPressed: () => player.toggleLike(track!),
+                      ),
+                    ],
+                  )
+                : Text('Sin reproducción activa', style: TextStyle(color: sub, fontSize: 13)),
+          ),
+          Expanded(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    IconButton(
+                      icon: Icon(
+                        LucideIcons.shuffle,
+                        size: 17,
+                        color: player.shuffle ? accent : sub,
+                      ),
+                      onPressed: player.toggleShuffle,
+                    ),
+                    IconButton(
+                      icon: Icon(LucideIcons.skipBack, size: 20, color: text),
+                      onPressed: player.previous,
+                    ),
+                    const SizedBox(width: 6),
+                    Container(
+                      width: 38,
+                      height: 38,
+                      decoration: BoxDecoration(
+                        color: accent,
+                        shape: BoxShape.circle,
+                      ),
+                      child: IconButton(
+                        padding: EdgeInsets.zero,
+                        icon: Icon(
+                          player.isPlaying ? LucideIcons.pause : LucideIcons.play,
+                          size: 20,
+                          color: Colors.black,
+                        ),
+                        onPressed: player.togglePlayPause,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    IconButton(
+                      icon: Icon(LucideIcons.skipForward, size: 20, color: text),
+                      onPressed: () => player.next(),
+                    ),
+                    IconButton(
+                      icon: Icon(
+                        player.repeatOne ? LucideIcons.repeat1 : LucideIcons.repeat,
+                        size: 17,
+                        color: player.repeatOne ? accent : sub,
+                      ),
+                      onPressed: player.toggleRepeatOne,
+                    ),
+                  ],
+                ),
+                ValueListenableBuilder<Duration>(
+                  valueListenable: player.positionNotifier,
+                  builder: (_, pos, __) {
+                    final dur = player.durationNotifier.value;
+                    final totalMs = dur.inMilliseconds > 0
+                        ? dur.inMilliseconds
+                        : ((track?.durationSec ?? 0) * 1000).clamp(1, 3600000);
+                    final currentMs = pos.inMilliseconds.clamp(0, totalMs);
+                    return Row(
+                      children: [
+                        Text(_formatTime(pos), style: TextStyle(color: sub, fontSize: 11)),
+                        Expanded(
+                          child: SliderTheme(
+                            data: SliderThemeData(
+                              activeTrackColor: accent,
+                              inactiveTrackColor: text.withValues(alpha: 0.12),
+                              thumbColor: accent,
+                              thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 5),
+                              trackHeight: 3,
+                              overlayShape: const RoundSliderOverlayShape(overlayRadius: 10),
+                            ),
+                            child: Slider(
+                              value: currentMs.toDouble(),
+                              min: 0,
+                              max: totalMs.toDouble(),
+                              onChanged: (val) {
+                                player.seekTo(Duration(milliseconds: val.toInt()));
+                              },
+                            ),
+                          ),
+                        ),
+                        Text(
+                          _formatTime(dur.inSeconds > 0 ? dur : Duration(seconds: track?.durationSec ?? 0)),
+                          style: TextStyle(color: sub, fontSize: 11),
+                        ),
+                      ],
+                    );
+                  },
+                ),
+              ],
+            ),
+          ),
+          SizedBox(
+            width: 260,
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                IconButton(
+                  icon: const Icon(LucideIcons.wifi, size: 18),
+                  color: P2pSyncService.instance.isConnected ? const Color(0xFF10B981) : sub,
+                  tooltip: 'Sincronización P2P',
+                  onPressed: () => SyncPairingSheet.show(context, theme),
+                ),
+                if (track != null) ...[
+                  IconButton(
+                    icon: const Icon(LucideIcons.maximize2, size: 18),
+                    color: sub,
+                    tooltip: 'Pantalla completa',
+                    onPressed: () {
+                      Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => NowPlayingScreen(
+                            theme: theme,
+                            player: player,
+                            onOpenTrackMenu: onOpenTrackMenu,
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }

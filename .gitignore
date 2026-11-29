@@ -48,3 +48,5 @@ app.*.map.json
 rust_core/target/
 android/app/src/main/jniLibs/
 *.apk
+*.dll
+publish_release.py

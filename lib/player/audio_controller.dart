@@ -8,6 +8,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/rust_bridge.dart';
 import '../models/models.dart';
+import '../services/discord_rpc_service.dart';
+import '../services/p2p_sync_service.dart';
 import '../theme/theme_controller.dart';
 
 class SpohrdzAudioHandler extends BaseAudioHandler with SeekHandler {
@@ -40,7 +42,7 @@ class SpohrdzAudioHandler extends BaseAudioHandler with SeekHandler {
   }
 
   AudioPlayer _createConfiguredPlayer({required bool attachFx}) {
-    if (attachFx) {
+    if (attachFx && Platform.isAndroid) {
       return AudioPlayer(
         audioPipeline: AudioPipeline(
           androidAudioEffects: [equalizer, loudnessEnhancer],
@@ -90,7 +92,6 @@ class SpohrdzAudioHandler extends BaseAudioHandler with SeekHandler {
           MediaControl.skipToPrevious,
           if (player.playing) MediaControl.pause else MediaControl.play,
           MediaControl.skipToNext,
-          MediaControl.stop,
         ],
         systemActions: const {
           MediaAction.seek,
@@ -145,8 +146,11 @@ class SpohrdzAudioHandler extends BaseAudioHandler with SeekHandler {
   }
 
   Future<void> _initSession() async {
-    final session = await AudioSession.instance;
-    await session.configure(const AudioSessionConfiguration.music());
+    if (!Platform.isAndroid && !Platform.isIOS) return;
+    try {
+      final session = await AudioSession.instance;
+      await session.configure(const AudioSessionConfiguration.music());
+    } catch (_) {}
   }
 
   Future<void> _setSourceOnPlayer(AudioPlayer p, Track track, StreamInfo stream) async {
@@ -356,6 +360,7 @@ class PlayerController extends ChangeNotifier {
   String? _errorMessage;
   String? _statusMessage;
   final Set<String> _downloadingIds = {};
+  Track? _remoteTrackOverride;
 
   final ValueNotifier<Duration> positionNotifier = ValueNotifier(Duration.zero);
   final ValueNotifier<Duration> durationNotifier = ValueNotifier(Duration.zero);
@@ -409,9 +414,78 @@ class PlayerController extends ChangeNotifier {
     audioHandler.onPlayingChanged = (playing) {
       if (_isPlaying != playing) {
         _isPlaying = playing;
+        _syncDiscordRpc();
+        _syncP2pState();
         notifyListeners();
       }
     };
+
+    _setupP2pListeners();
+  }
+
+  void _setupP2pListeners() {
+    P2pSyncService.instance.onRemoteActionReceived = (action, data) {
+      if (action == 'play') {
+        if (!_isPlaying) audioHandler.play();
+      } else if (action == 'pause') {
+        if (_isPlaying) audioHandler.pause();
+      } else if (action == 'next') {
+        next();
+      } else if (action == 'prev') {
+        previous();
+      } else if (action == 'seek') {
+        if (data is num) {
+          seekTo(Duration(milliseconds: data.toInt()));
+        } else if (data is Map && data['pos'] != null) {
+          seekTo(Duration(milliseconds: (data['pos'] as num).toInt()));
+        }
+      }
+    };
+
+    P2pSyncService.instance.onRemoteStateReceived = (state) {
+      if (P2pSyncService.instance.isClient) {
+        _handleRemoteStateAsClient(state);
+      }
+    };
+  }
+
+  void _handleRemoteStateAsClient(Map<String, dynamic> state) async {
+    final trackData = state['currentTrack'] as Map<String, dynamic>?;
+    final isRemotePlaying = state['isPlaying'] as bool? ?? false;
+    final posMs = state['positionMs'] as int? ?? 0;
+    final durMs = state['durationMs'] as int? ?? 0;
+
+    if (trackData != null) {
+      final remoteTrack = Track(
+        id: trackData['id'] ?? '',
+        title: trackData['title'] ?? '',
+        artist: trackData['artist'] ?? '',
+        album: '',
+        durationSec: trackData['durationSec'] ?? (durMs ~/ 1000),
+        coverUrl: trackData['coverUrl'] ?? '',
+      );
+
+      if (P2pSyncService.instance.isListenAlong) {
+        if (currentTrack?.id != remoteTrack.id) {
+          await playTrack(remoteTrack);
+        }
+        if (isRemotePlaying && !_isPlaying) {
+          audioHandler.play();
+        } else if (!isRemotePlaying && _isPlaying) {
+          audioHandler.pause();
+        }
+        final delta = (positionNotifier.value.inMilliseconds - posMs).abs();
+        if (delta > 2000) {
+          audioHandler.seek(Duration(milliseconds: posMs));
+        }
+      } else {
+        _remoteTrackOverride = remoteTrack;
+        _isPlaying = isRemotePlaying;
+        positionNotifier.value = Duration(milliseconds: posMs);
+        durationNotifier.value = Duration(milliseconds: durMs);
+        notifyListeners();
+      }
+    }
   }
 
   void _checkPredictivePreload(Duration pos) {
@@ -482,7 +556,8 @@ class PlayerController extends ChangeNotifier {
   List<Track> get queue => List.unmodifiable(_queue);
   int get currentIndex => _currentIndex;
   Track? get currentTrack =>
-      (_currentIndex >= 0 && _currentIndex < _queue.length) ? _queue[_currentIndex] : null;
+      _remoteTrackOverride ??
+      ((_currentIndex >= 0 && _currentIndex < _queue.length) ? _queue[_currentIndex] : null);
   bool get isLoadingTrack => _isLoadingTrack;
   bool get isPlaying => _isPlaying;
   bool get shuffle => _shuffle;
@@ -666,12 +741,33 @@ class PlayerController extends ChangeNotifier {
     } catch (_) {}
   }
 
+  void _syncQueueToAudioHandler() {
+    final items = _queue.map((t) {
+      Uri? artUri;
+      if (t.localCoverPath != null && File(t.localCoverPath!).existsSync()) {
+        artUri = Uri.file(t.localCoverPath!);
+      } else if (t.coverUrl.isNotEmpty) {
+        artUri = Uri.tryParse(t.coverUrl);
+      }
+      return MediaItem(
+        id: t.id,
+        title: t.title,
+        artist: t.artist,
+        album: t.album.isNotEmpty ? t.album : t.primaryGenre,
+        duration: t.durationSec > 0 ? Duration(seconds: t.durationSec) : null,
+        artUri: artUri,
+      );
+    }).toList();
+    audioHandler.queue.add(items);
+  }
+
   Future<void> addToQueue(Track track) async {
     if (_queue.isEmpty) {
       await playTrack(track);
       return;
     }
     _queue.add(track);
+    _syncQueueToAudioHandler();
     notifyListeners();
   }
 
@@ -684,6 +780,7 @@ class PlayerController extends ChangeNotifier {
     _crossfadeTriggeredForCurrent = false;
     positionNotifier.value = Duration.zero;
     durationNotifier.value = Duration(seconds: track.durationSec);
+    _syncQueueToAudioHandler();
     notifyListeners();
 
     try {
@@ -696,6 +793,8 @@ class PlayerController extends ChangeNotifier {
         stream = await RustEngine.instance.resolveStream(track.id);
       }
       await audioHandler.playSource(track: track, stream: stream, crossfade: useCrossfade);
+      _syncDiscordRpc();
+      _syncP2pState();
       // Extract cover palette AFTER playback starts so audio never waits for image decoding
       Future.delayed(const Duration(milliseconds: 300), () {
         if (currentTrack?.id == track.id) {
@@ -756,6 +855,10 @@ class PlayerController extends ChangeNotifier {
   }
 
   Future<void> next({bool fromCompletion = false, bool useCrossfade = false}) async {
+    if (P2pSyncService.instance.isClient && !P2pSyncService.instance.isListenAlong) {
+      P2pSyncService.instance.sendAction('next');
+      return;
+    }
     if (_isLoadingTrack) return;
     if (!fromCompletion) {
       await _recordCurrentProgress();
@@ -794,6 +897,10 @@ class PlayerController extends ChangeNotifier {
   }
 
   Future<void> previous() async {
+    if (P2pSyncService.instance.isClient && !P2pSyncService.instance.isListenAlong) {
+      P2pSyncService.instance.sendAction('prev');
+      return;
+    }
     if (positionNotifier.value.inSeconds > 4) {
       await audioHandler.seek(Duration.zero);
       return;
@@ -808,15 +915,58 @@ class PlayerController extends ChangeNotifier {
   }
 
   void togglePlayPause() {
+    if (P2pSyncService.instance.isClient && !P2pSyncService.instance.isListenAlong) {
+      P2pSyncService.instance.sendAction(_isPlaying ? 'pause' : 'play');
+      return;
+    }
     if (_isPlaying) {
       audioHandler.pause();
     } else {
       audioHandler.play();
     }
+    _syncP2pState();
   }
 
   void seekTo(Duration d) {
+    if (P2pSyncService.instance.isClient && !P2pSyncService.instance.isListenAlong) {
+      P2pSyncService.instance.sendAction('seek', {'pos': d.inMilliseconds});
+      return;
+    }
     audioHandler.seek(d);
+    positionNotifier.value = d;
+    _syncDiscordRpc();
+    _syncP2pState();
+  }
+
+  void _syncP2pState() {
+    if (P2pSyncService.instance.isConnected) {
+      P2pSyncService.instance.broadcastState(
+        currentTrack: currentTrack,
+        isPlaying: _isPlaying,
+        position: positionNotifier.value,
+        duration: durationNotifier.value,
+        queue: _queue,
+        currentIndex: _currentIndex,
+      );
+    }
+  }
+
+  void _syncDiscordRpc() {
+    if (Platform.isWindows) {
+      final track = currentTrack;
+      if (track != null) {
+        DiscordRpcService.instance.updateActivity(
+          title: track.title,
+          artist: track.artist,
+          position: positionNotifier.value,
+          duration: durationNotifier.value,
+          isPlaying: _isPlaying,
+          artworkUrl: track.coverUrl,
+        );
+      } else {
+        DiscordRpcService.instance.clearActivity();
+      }
+    }
   }
 
   void toggleShuffle() {

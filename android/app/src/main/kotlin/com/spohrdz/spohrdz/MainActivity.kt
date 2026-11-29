@@ -1,6 +1,7 @@
 package com.spohrdz.spohrdz
 
 import android.Manifest
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
@@ -18,10 +19,30 @@ import java.io.File
 
 class MainActivity : AudioServiceActivity() {
     private val updaterChannel = "com.spohrdz.spohrdz/updater"
+    private val mediaChannelId = "com.spohrdz.audio.v2"
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        createMediaNotificationChannel()
         requestNotificationPermissionIfNeeded()
+    }
+
+    private fun createMediaNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val channel = NotificationChannel(
+                mediaChannelId,
+                "Spohrdz Reproductor",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "Controles multimedia y reproducción de Spohrdz"
+                setShowBadge(true)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                setSound(null, null)
+                enableVibration(false)
+            }
+            notificationManager.createNotificationChannel(channel)
+        }
     }
 
     private fun requestNotificationPermissionIfNeeded() {

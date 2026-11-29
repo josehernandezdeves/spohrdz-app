@@ -1,13 +1,16 @@
-﻿import 'package:flutter/material.dart';
+﻿import 'dart:io';
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../core/app_updater.dart';
 import '../player/audio_controller.dart';
+import '../services/discord_rpc_service.dart';
 import '../theme/theme_controller.dart';
 import '../widgets/audio_fx_sheet.dart';
 import '../widgets/glass_widgets.dart';
+import '../widgets/sync_pairing_sheet.dart';
 
 class ThemeStudioScreen extends StatelessWidget {
   final ThemeController theme;
@@ -402,6 +405,36 @@ class ThemeStudioScreen extends StatelessWidget {
         ),
         const SizedBox(height: 12),
 
+        // P2P Wi-Fi Sync section
+        GlassContainer(
+          theme: theme,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+          child: ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(LucideIcons.wifi, color: accent),
+            title: Text('Sincronización Wi-Fi (P2P)', style: TextStyle(color: text, fontWeight: FontWeight.w600, fontSize: 14.5)),
+            subtitle: Text('Emparejar por PIN · Escuchar juntos o control remoto', style: TextStyle(color: sub, fontSize: 12)),
+            trailing: Icon(LucideIcons.chevronRight, color: sub, size: 18),
+            onTap: () => SyncPairingSheet.show(context, theme),
+          ),
+        ),
+        const SizedBox(height: 12),
+
+        // Discord Rich Presence (Desktop)
+        GlassContainer(
+          theme: theme,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+          child: ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(LucideIcons.gamepad2, color: accent),
+            title: Text('Discord Rich Presence', style: TextStyle(color: text, fontWeight: FontWeight.w600, fontSize: 14.5)),
+            subtitle: Text('Mostrar reproducción en Discord · Configurar App ID', style: TextStyle(color: sub, fontSize: 12)),
+            trailing: Icon(LucideIcons.chevronRight, color: sub, size: 18),
+            onTap: () => _showDiscordSettingsDialog(context),
+          ),
+        ),
+        const SizedBox(height: 12),
+
         // Auto-Updater section
         GlassContainer(
           theme: theme,
@@ -512,6 +545,98 @@ class ThemeStudioScreen extends StatelessWidget {
           }).toList(),
         ),
       ],
+    );
+  }
+
+  Future<void> _showDiscordSettingsDialog(BuildContext context) async {
+    final rpc = DiscordRpcService.instance;
+    final ctrl = TextEditingController(text: rpc.appId);
+    bool enabled = rpc.isEnabled;
+
+    await showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) => AlertDialog(
+          backgroundColor: theme.effectiveSurface,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          title: Row(
+            children: [
+              Icon(LucideIcons.gamepad2, color: theme.effectiveAccent, size: 22),
+              const SizedBox(width: 10),
+              Text(
+                'Discord Rich Presence',
+                style: TextStyle(color: theme.effectiveText, fontSize: 17, fontWeight: FontWeight.w700),
+              ),
+            ],
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                activeThumbColor: theme.effectiveAccent,
+                title: Text('Habilitar presencia', style: TextStyle(color: theme.effectiveText, fontSize: 14)),
+                value: enabled,
+                onChanged: (val) {
+                  setDlgState(() => enabled = val);
+                  rpc.setEnabled(val);
+                },
+              ),
+              const SizedBox(height: 12),
+              Text(
+                'Discord Application ID (Client ID):',
+                style: TextStyle(color: theme.secondaryText, fontSize: 12.5),
+              ),
+              const SizedBox(height: 6),
+              TextField(
+                controller: ctrl,
+                style: TextStyle(color: theme.effectiveText, fontSize: 13),
+                decoration: InputDecoration(
+                  hintText: DiscordRpcService.defaultAppId,
+                  hintStyle: TextStyle(color: theme.secondaryText.withValues(alpha: 0.4)),
+                  filled: true,
+                  fillColor: theme.effectiveText.withValues(alpha: 0.06),
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide.none),
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                ),
+              ),
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  Container(
+                    width: 8,
+                    height: 8,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: rpc.isConnected ? const Color(0xFF10B981) : Colors.grey,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    rpc.isConnected
+                        ? 'Conectado a Discord'
+                        : (Platform.isWindows ? 'Discord no detectado' : 'Disponible en Windows'),
+                    style: TextStyle(
+                      color: rpc.isConnected ? const Color(0xFF10B981) : theme.secondaryText,
+                      fontSize: 12,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () {
+                rpc.setAppId(ctrl.text.trim());
+                Navigator.pop(ctx);
+              },
+              child: Text('Guardar', style: TextStyle(color: theme.effectiveAccent)),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
