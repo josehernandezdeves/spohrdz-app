@@ -112,6 +112,9 @@ class _SpohrdzAppState extends State<SpohrdzApp> {
         return MaterialApp(
           title: 'Spohrdz',
           debugShowCheckedModeBanner: false,
+          builder: Platform.isWindows
+              ? (context, child) => ExcludeSemantics(child: child ?? const SizedBox.shrink())
+              : null,
           theme: ThemeData(
             brightness: Brightness.dark,
             scaffoldBackgroundColor: widget.themeController.effectiveBackground,

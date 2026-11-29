@@ -452,6 +452,7 @@ class PlayerController extends ChangeNotifier {
     };
 
     P2pSyncService.instance.onRequestLibraryExport = () async {
+      _syncP2pState();
       final payload = await exportLibraryData();
       P2pSyncService.instance.sendLibraryData(payload);
     };
@@ -479,6 +480,13 @@ class PlayerController extends ChangeNotifier {
   Future<Map<String, dynamic>> exportLibraryData() async {
     try {
       final liked = RustEngine.instance.getLikedTracksSync();
+      List<Track> recent = liked;
+      try {
+        final feed = await RustEngine.instance.getHomeFeed().timeout(const Duration(seconds: 5));
+        if (feed.recent.isNotEmpty) {
+          recent = feed.recent;
+        }
+      } catch (_) {}
       final pls = RustEngine.instance.listPlaylistsSync();
       final playlistsData = <Map<String, dynamic>>[];
       for (final p in pls) {
@@ -495,7 +503,7 @@ class PlayerController extends ChangeNotifier {
 
       return {
         'likedTracks': liked.take(150).map((t) => t.toJson()).toList(),
-        'recentTracks': liked.take(50).map((t) => t.toJson()).toList(),
+        'recentTracks': recent.take(50).map((t) => t.toJson()).toList(),
         'playlists': playlistsData,
         'searchHistory': searchHistory.take(20).toList(),
         'onboardingDone': onboardingDone,
@@ -509,6 +517,7 @@ class PlayerController extends ChangeNotifier {
   }
 
   Future<void> importLibraryData(Map<String, dynamic> data) async {
+    if (_isSyncingLibrary) return;
     _isSyncingLibrary = true;
     notifyListeners();
     try {

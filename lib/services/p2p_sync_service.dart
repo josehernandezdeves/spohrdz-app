@@ -299,11 +299,6 @@ class P2pSyncService extends ChangeNotifier {
 
         notifyListeners();
 
-        // Auto request library from host
-        Future.delayed(const Duration(milliseconds: 350), () {
-          requestLibrarySync();
-        });
-
         return true;
       } else {
         throw Exception(resJson['error'] ?? 'No se pudo autorizar el emparejamiento.');

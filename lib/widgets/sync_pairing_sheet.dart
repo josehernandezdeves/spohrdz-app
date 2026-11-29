@@ -38,6 +38,7 @@ class _SyncPairingSheetState extends State<SyncPairingSheet> with SingleTickerPr
   String? _selectedHostIp;
   final int _selectedHostPort = P2pSyncService.defaultHttpPort;
   bool _connecting = false;
+  bool _closingAfterConnect = false;
   String? _errorMessage;
 
   @override
@@ -49,7 +50,11 @@ class _SyncPairingSheetState extends State<SyncPairingSheet> with SingleTickerPr
   }
 
   void _onSyncStateChanged() {
-    if (mounted) setState(() {});
+    if (!mounted || _closingAfterConnect) return;
+    if (_selectedHostIp == null && P2pSyncService.instance.discoveredHosts.length == 1) {
+      _selectedHostIp = P2pSyncService.instance.discoveredHosts.first.ip;
+    }
+    setState(() {});
   }
 
   @override
@@ -75,6 +80,7 @@ class _SyncPairingSheetState extends State<SyncPairingSheet> with SingleTickerPr
   }
 
   Future<void> _connectToSelectedHost() async {
+    FocusManager.instance.primaryFocus?.unfocus();
     final pin = _pinController.text.trim();
     final targetIp = _selectedHostIp ?? _manualIpController.text.trim();
 
@@ -89,9 +95,11 @@ class _SyncPairingSheetState extends State<SyncPairingSheet> with SingleTickerPr
 
     setState(() {
       _connecting = true;
+      _closingAfterConnect = true;
       _errorMessage = null;
     });
 
+    final messenger = ScaffoldMessenger.of(context);
     try {
       final myName = Platform.isWindows ? 'Spohrdz Desktop' : 'Spohrdz Móvil';
       final ok = await P2pSyncService.instance.connectToHost(
@@ -102,17 +110,22 @@ class _SyncPairingSheetState extends State<SyncPairingSheet> with SingleTickerPr
       );
       if (ok && mounted) {
         Navigator.pop(context);
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Dispositivos sincronizados correctamente.'),
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          messenger.showSnackBar(
+            const SnackBar(
+              content: Text('Dispositivos sincronizados. Recibiendo biblioteca...'),
+              behavior: SnackBarBehavior.floating,
+            ),
+          );
+        });
       }
     } catch (e) {
-      setState(() => _errorMessage = e.toString().replaceAll('Exception: ', ''));
+      _closingAfterConnect = false;
+      if (mounted) {
+        setState(() => _errorMessage = e.toString().replaceAll('Exception: ', ''));
+      }
     } finally {
-      if (mounted) setState(() => _connecting = false);
+      if (mounted && !_closingAfterConnect) setState(() => _connecting = false);
     }
   }
 
