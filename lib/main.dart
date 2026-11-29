@@ -351,7 +351,7 @@ class _MainShellState extends State<MainShell> {
                         tabIndex: _tabIndex,
                         theme: theme,
                         onTabSelected: (i) => setState(() => _tabIndex = i),
-                        onOpenSync: () => SyncPairingSheet.show(context, theme),
+                        onOpenSync: () => SyncPairingSheet.show(context, theme, player: widget.player),
                       ),
                       Expanded(
                         child: IndexedStack(
@@ -1077,7 +1077,7 @@ class _DesktopBottomBar extends StatelessWidget {
                   icon: const Icon(LucideIcons.wifi, size: 18),
                   color: P2pSyncService.instance.isConnected ? const Color(0xFF10B981) : sub,
                   tooltip: 'Sincronización P2P',
-                  onPressed: () => SyncPairingSheet.show(context, theme),
+                  onPressed: () => SyncPairingSheet.show(context, theme, player: player),
                 ),
                 if (track != null) ...[
                   IconButton(

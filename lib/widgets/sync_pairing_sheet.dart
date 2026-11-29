@@ -3,21 +3,27 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import '../player/audio_controller.dart';
 import '../services/p2p_sync_service.dart';
 import '../theme/theme_controller.dart';
 import 'glass_widgets.dart';
 
 class SyncPairingSheet extends StatefulWidget {
   final ThemeController theme;
+  final PlayerController? player;
 
-  const SyncPairingSheet({super.key, required this.theme});
+  const SyncPairingSheet({super.key, required this.theme, this.player});
 
-  static Future<void> show(BuildContext context, ThemeController theme) {
+  static Future<void> show(
+    BuildContext context,
+    ThemeController theme, {
+    PlayerController? player,
+  }) {
     return showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (_) => SyncPairingSheet(theme: theme),
+      builder: (_) => SyncPairingSheet(theme: theme, player: player),
     );
   }
 
@@ -340,7 +346,72 @@ class _SyncPairingSheetState extends State<SyncPairingSheet> with SingleTickerPr
                 ),
               ],
             ),
-            const SizedBox(height: 24),
+            if (sync.connectedPeerName != null) ...[
+              const SizedBox(height: 18),
+              GlassContainer(
+                theme: theme,
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(LucideIcons.sparkles, color: accent, size: 18),
+                        const SizedBox(width: 8),
+                        Text(
+                          'Sincronizar biblioteca y recomendaciones',
+                          style: TextStyle(color: text, fontWeight: FontWeight.w600, fontSize: 13.5),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      'Envía tu historial de escuchados, favoritos y afinidades al dispositivo vinculado.',
+                      style: TextStyle(color: sub, fontSize: 12),
+                    ),
+                    const SizedBox(height: 10),
+                    SizedBox(
+                      width: double.infinity,
+                      child: ElevatedButton.icon(
+                        onPressed: (widget.player?.isSyncingLibrary ?? false)
+                            ? null
+                            : () async {
+                                await widget.player?.syncLibraryNow();
+                                if (context.mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(
+                                      content: Text('¡Biblioteca y recomendaciones sincronizadas con éxito!'),
+                                      duration: Duration(seconds: 2),
+                                    ),
+                                  );
+                                }
+                              },
+                        icon: (widget.player?.isSyncingLibrary ?? false)
+                            ? const SizedBox(
+                                width: 14,
+                                height: 14,
+                                child: CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : const Icon(LucideIcons.refreshCw, size: 15),
+                        label: Text(
+                          (widget.player?.isSyncingLibrary ?? false)
+                              ? 'Sincronizando...'
+                              : 'Sincronizar mi música ahora',
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: accent,
+                          foregroundColor: Colors.black,
+                          padding: const EdgeInsets.symmetric(vertical: 11),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+            const SizedBox(height: 20),
             OutlinedButton.icon(
               onPressed: () => sync.stopAll(),
               icon: const Icon(LucideIcons.power, size: 16),
@@ -405,7 +476,71 @@ class _SyncPairingSheetState extends State<SyncPairingSheet> with SingleTickerPr
                 onChanged: (val) => sync.isListenAlong = val,
               ),
             ),
-            const SizedBox(height: 24),
+            const SizedBox(height: 14),
+            // Library Sync Card
+            GlassContainer(
+              theme: theme,
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(LucideIcons.sparkles, color: accent, size: 18),
+                      const SizedBox(width: 8),
+                      Text(
+                        'Sincronizar biblioteca y recomendaciones',
+                        style: TextStyle(color: text, fontWeight: FontWeight.w600, fontSize: 13.5),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    'Trae tus escuchados, favoritos, playlists y afinidades desde el anfitrión.',
+                    style: TextStyle(color: sub, fontSize: 12),
+                  ),
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    width: double.infinity,
+                    child: ElevatedButton.icon(
+                      onPressed: (widget.player?.isSyncingLibrary ?? false)
+                          ? null
+                          : () async {
+                              await widget.player?.syncLibraryNow();
+                              if (context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(
+                                    content: Text('¡Biblioteca y recomendaciones sincronizadas con éxito!'),
+                                    duration: Duration(seconds: 2),
+                                  ),
+                                );
+                              }
+                            },
+                      icon: (widget.player?.isSyncingLibrary ?? false)
+                          ? const SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(LucideIcons.refreshCw, size: 15),
+                      label: Text(
+                        (widget.player?.isSyncingLibrary ?? false)
+                            ? 'Sincronizando...'
+                            : 'Sincronizar mi música ahora',
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: accent,
+                        foregroundColor: Colors.black,
+                        padding: const EdgeInsets.symmetric(vertical: 11),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 20),
             ElevatedButton.icon(
               onPressed: () => sync.disconnect(),
               icon: const Icon(LucideIcons.logOut, size: 16),

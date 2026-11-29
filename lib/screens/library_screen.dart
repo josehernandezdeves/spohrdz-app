@@ -37,6 +37,13 @@ class _LibraryScreenState extends State<LibraryScreen> {
   void initState() {
     super.initState();
     _refresh();
+    widget.player.librarySyncVersion.addListener(_refresh);
+  }
+
+  @override
+  void dispose() {
+    widget.player.librarySyncVersion.removeListener(_refresh);
+    super.dispose();
   }
 
   Future<void> _refresh() async {

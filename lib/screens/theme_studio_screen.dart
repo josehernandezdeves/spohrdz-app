@@ -415,7 +415,7 @@ class ThemeStudioScreen extends StatelessWidget {
             title: Text('Sincronización Wi-Fi (P2P)', style: TextStyle(color: text, fontWeight: FontWeight.w600, fontSize: 14.5)),
             subtitle: Text('Emparejar por PIN · Escuchar juntos o control remoto', style: TextStyle(color: sub, fontSize: 12)),
             trailing: Icon(LucideIcons.chevronRight, color: sub, size: 18),
-            onTap: () => SyncPairingSheet.show(context, theme),
+            onTap: () => SyncPairingSheet.show(context, theme, player: player),
           ),
         ),
         const SizedBox(height: 12),

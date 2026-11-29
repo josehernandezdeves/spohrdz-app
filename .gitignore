@@ -50,3 +50,4 @@ android/app/src/main/jniLibs/
 *.apk
 *.dll
 publish_release.py
+publish_release_v1_4_1.py

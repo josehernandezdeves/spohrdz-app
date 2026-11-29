@@ -64,6 +64,8 @@ class P2pSyncService extends ChangeNotifier {
   // Callbacks hooked to PlayerController
   void Function(String action, dynamic data)? onRemoteActionReceived;
   void Function(Map<String, dynamic> state)? onRemoteStateReceived;
+  Future<void> Function()? onRequestLibraryExport;
+  Future<void> Function(Map<String, dynamic> libraryData)? onLibraryDataReceived;
 
   // -------------------------------------------------------------
   // HOST MODE: Create Room & Generate PIN
@@ -171,6 +173,11 @@ class P2pSyncService extends ChangeNotifier {
         _connectedSockets.add(socket);
         debugPrint('[P2P Sync] Client connected via WebSocket');
         notifyListeners();
+
+        // Auto trigger library sync to share library with newly connected peer
+        Future.delayed(const Duration(milliseconds: 350), () {
+          onRequestLibraryExport?.call();
+        });
 
         socket.listen(
           (message) => _handleSocketMessage(message, isFromHost: false),
@@ -291,6 +298,12 @@ class P2pSyncService extends ChangeNotifier {
         );
 
         notifyListeners();
+
+        // Auto request library from host
+        Future.delayed(const Duration(milliseconds: 350), () {
+          requestLibrarySync();
+        });
+
         return true;
       } else {
         throw Exception(resJson['error'] ?? 'No se pudo autorizar el emparejamiento.');
@@ -379,10 +392,36 @@ class P2pSyncService extends ChangeNotifier {
         onRemoteActionReceived?.call(action, data);
       } else if (type == 'state_update') {
         onRemoteStateReceived?.call(json);
+      } else if (type == 'library_sync') {
+        final data = json['data'] as Map<String, dynamic>?;
+        if (data != null) {
+          onLibraryDataReceived?.call(data);
+        }
+      } else if (type == 'request_library') {
+        onRequestLibraryExport?.call();
       }
     } catch (e) {
       debugPrint('[P2P Sync] Error processing message: $e');
     }
+  }
+
+  void sendLibraryData(Map<String, dynamic> libraryData) {
+    if (!isConnected) return;
+    final msg = jsonEncode({
+      'type': 'library_sync',
+      'data': libraryData,
+      'timestamp': DateTime.now().millisecondsSinceEpoch,
+    });
+    _sendRawMessage(msg);
+  }
+
+  void requestLibrarySync() {
+    if (!isConnected) return;
+    final msg = jsonEncode({
+      'type': 'request_library',
+      'timestamp': DateTime.now().millisecondsSinceEpoch,
+    });
+    _sendRawMessage(msg);
   }
 
   // -------------------------------------------------------------

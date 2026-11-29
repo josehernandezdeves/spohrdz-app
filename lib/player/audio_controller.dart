@@ -364,6 +364,9 @@ class PlayerController extends ChangeNotifier {
 
   final ValueNotifier<Duration> positionNotifier = ValueNotifier(Duration.zero);
   final ValueNotifier<Duration> durationNotifier = ValueNotifier(Duration.zero);
+  final ValueNotifier<int> librarySyncVersion = ValueNotifier(0);
+  bool _isSyncingLibrary = false;
+  bool get isSyncingLibrary => _isSyncingLibrary;
   bool _isPlaying = false;
 
   // Audio FX state
@@ -447,6 +450,155 @@ class PlayerController extends ChangeNotifier {
         _handleRemoteStateAsClient(state);
       }
     };
+
+    P2pSyncService.instance.onRequestLibraryExport = () async {
+      final payload = await exportLibraryData();
+      P2pSyncService.instance.sendLibraryData(payload);
+    };
+
+    P2pSyncService.instance.onLibraryDataReceived = (data) async {
+      await importLibraryData(data);
+    };
+  }
+
+  Future<void> syncLibraryNow() async {
+    if (!P2pSyncService.instance.isConnected) return;
+    _isSyncingLibrary = true;
+    notifyListeners();
+    try {
+      final payload = await exportLibraryData();
+      P2pSyncService.instance.sendLibraryData(payload);
+      P2pSyncService.instance.requestLibrarySync();
+    } catch (_) {
+    } finally {
+      _isSyncingLibrary = false;
+      notifyListeners();
+    }
+  }
+
+  Future<Map<String, dynamic>> exportLibraryData() async {
+    try {
+      final liked = await RustEngine.instance.getLikedTracks();
+      final feed = await RustEngine.instance.getHomeFeed();
+      final pls = await RustEngine.instance.listPlaylists();
+      final playlistsData = <Map<String, dynamic>>[];
+      for (final p in pls) {
+        final tracks = await RustEngine.instance.getPlaylistTracks(p.id);
+        playlistsData.add({
+          'name': p.name,
+          'description': p.description,
+          'tracks': tracks.map((t) => t.toJson()).toList(),
+        });
+      }
+      final searchHistory = await RustEngine.instance.getSearchHistory();
+      final prefs = await SharedPreferences.getInstance();
+      final onboardingDone = prefs.getBool('spohrdz_onboarding_done_v1') ?? true;
+
+      return {
+        'likedTracks': liked.map((t) => t.toJson()).toList(),
+        'recentTracks': feed.recent.map((t) => t.toJson()).toList(),
+        'topGenres': feed.topGenres,
+        'playlists': playlistsData,
+        'searchHistory': searchHistory,
+        'onboardingDone': onboardingDone,
+        'queue': _queue.map((t) => t.toJson()).toList(),
+        'currentTrack': currentTrack?.toJson(),
+      };
+    } catch (e) {
+      debugPrint('[P2P Sync] Error exporting library: $e');
+      return {};
+    }
+  }
+
+  Future<void> importLibraryData(Map<String, dynamic> data) async {
+    _isSyncingLibrary = true;
+    notifyListeners();
+    try {
+      debugPrint('[P2P Sync] Importing library data from peer...');
+
+      // 1. Process recent tracks (recreates listening history and affinities in SQLite)
+      final rawRecent = data['recentTracks'] as List<dynamic>? ?? [];
+      for (final r in rawRecent) {
+        try {
+          final t = Track.fromJson(r as Map<String, dynamic>);
+          await RustEngine.instance.recordPlay(t, 1.0);
+        } catch (_) {}
+      }
+
+      // 2. Process liked tracks
+      final rawLiked = data['likedTracks'] as List<dynamic>? ?? [];
+      final localLiked = await RustEngine.instance.getLikedTracks();
+      final localLikedIds = localLiked.map((t) => t.id).toSet();
+      for (final l in rawLiked) {
+        try {
+          final t = Track.fromJson(l as Map<String, dynamic>);
+          if (!localLikedIds.contains(t.id)) {
+            await RustEngine.instance.toggleLike(t);
+          }
+        } catch (_) {}
+      }
+
+      // 3. Process playlists
+      final rawPlaylists = data['playlists'] as List<dynamic>? ?? [];
+      final localPlaylists = await RustEngine.instance.listPlaylists();
+      for (final p in rawPlaylists) {
+        try {
+          final map = p as Map<String, dynamic>;
+          final name = map['name'] as String? ?? 'Playlist';
+          final desc = map['description'] as String? ?? '';
+          final rawTracks = map['tracks'] as List<dynamic>? ?? [];
+
+          Playlist? targetPl = localPlaylists.firstWhere(
+            (lp) => lp.name.toLowerCase() == name.toLowerCase(),
+            orElse: () => const Playlist(id: -1, name: '', description: '', trackCount: 0, createdAt: 0),
+          );
+
+          int plId = targetPl.id;
+          if (plId == -1) {
+            final created = await RustEngine.instance.createPlaylist(name, desc);
+            plId = created.id;
+          }
+
+          final existingTracks = plId != -1 ? await RustEngine.instance.getPlaylistTracks(plId) : <Track>[];
+          final existingIds = existingTracks.map((t) => t.id).toSet();
+
+          for (final tr in rawTracks) {
+            final t = Track.fromJson(tr as Map<String, dynamic>);
+            if (!existingIds.contains(t.id)) {
+              await RustEngine.instance.addToPlaylist(plId, t);
+            }
+          }
+        } catch (_) {}
+      }
+
+      // 4. Onboarding state
+      if (data['onboardingDone'] == true) {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setBool('spohrdz_onboarding_done_v1', true);
+      }
+
+      // 5. If local queue is empty and remote has queue
+      final rawQueue = data['queue'] as List<dynamic>? ?? [];
+      if (_queue.isEmpty && rawQueue.isNotEmpty) {
+        _queue = rawQueue.map((q) => Track.fromJson(q as Map<String, dynamic>)).toList();
+        final rawCurr = data['currentTrack'] as Map<String, dynamic>?;
+        if (rawCurr != null) {
+          final ct = Track.fromJson(rawCurr);
+          _currentIndex = _queue.indexWhere((t) => t.id == ct.id);
+          if (_currentIndex < 0) _currentIndex = 0;
+        } else {
+          _currentIndex = 0;
+        }
+      }
+
+      librarySyncVersion.value++;
+      debugPrint('[P2P Sync] Library data imported successfully!');
+    } catch (e) {
+      debugPrint('[P2P Sync] Error importing library: $e');
+    } finally {
+      _isSyncingLibrary = false;
+      notifyListeners();
+    }
   }
 
   void _handleRemoteStateAsClient(Map<String, dynamic> state) async {

@@ -35,6 +35,13 @@ class _HomeScreenState extends State<HomeScreen> {
   void initState() {
     super.initState();
     _loadFeed();
+    widget.player.librarySyncVersion.addListener(_loadFeed);
+  }
+
+  @override
+  void dispose() {
+    widget.player.librarySyncVersion.removeListener(_loadFeed);
+    super.dispose();
   }
 
   Future<void> _loadFeed() async {
