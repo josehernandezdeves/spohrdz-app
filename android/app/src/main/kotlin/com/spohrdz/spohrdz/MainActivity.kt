@@ -19,7 +19,7 @@ import java.io.File
 
 class MainActivity : AudioServiceActivity() {
     private val updaterChannel = "com.spohrdz.spohrdz/updater"
-    private val mediaChannelId = "com.spohrdz.audio.v2"
+    private val mediaChannelId = "com.spohrdz.audio.v3"
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -33,7 +33,7 @@ class MainActivity : AudioServiceActivity() {
             val channel = NotificationChannel(
                 mediaChannelId,
                 "Spohrdz Reproductor",
-                NotificationManager.IMPORTANCE_DEFAULT
+                NotificationManager.IMPORTANCE_HIGH
             ).apply {
                 description = "Controles multimedia y reproducción de Spohrdz"
                 setShowBadge(true)

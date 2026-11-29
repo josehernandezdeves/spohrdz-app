@@ -72,12 +72,14 @@ class DiscordRpcService extends ChangeNotifier {
     if (!isSupported) return;
 
     final prefs = await SharedPreferences.getInstance();
-    _enabled = prefs.getBool(prefEnabledKey) ?? true;
+    // Default to false so it does not probe pipes with dummy app ID unless enabled
+    final hasUserConfigured = prefs.containsKey(prefEnabledKey);
+    _enabled = hasUserConfigured ? (prefs.getBool(prefEnabledKey) ?? false) : false;
     _appId = prefs.getString(prefAppIdKey) ?? defaultAppId;
 
     _initFfi();
 
-    if (_enabled) {
+    if (_enabled && _appId != defaultAppId) {
       connect();
     }
   }

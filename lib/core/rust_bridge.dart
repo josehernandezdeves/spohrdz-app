@@ -48,6 +48,9 @@ DynamicLibrary _openLibrary() {
   return DynamicLibrary.process();
 }
 
+DynamicLibrary? _cachedLib;
+DynamicLibrary get _lib => _cachedLib ??= _openLibrary();
+
 String _consumeCString(DynamicLibrary lib, Pointer<Utf8> ptr) {
   final freeFn = lib.lookupFunction<_FreeStrNative, _FreeStrDart>('spohrdz_free_string');
   try {
@@ -124,6 +127,76 @@ class RustEngine {
       }
     });
     return _unwrapResponse(raw) as String;
+  }
+
+  void recordPlaySync(Track track, double listenRatio) {
+    final jsonStr = track.toJsonString();
+    final fn = _lib.lookupFunction<_StrDoubleNative, _StrDoubleDart>('spohrdz_record_play');
+    final p = jsonStr.toNativeUtf8();
+    try {
+      final res = _consumeCString(_lib, fn(p, listenRatio));
+      _unwrapResponse(res);
+    } finally {
+      calloc.free(p);
+    }
+  }
+
+  bool toggleLikeSync(Track track) {
+    final jsonStr = track.toJsonString();
+    final fn = _lib.lookupFunction<_Str1Native, _Str1Dart>('spohrdz_toggle_like');
+    final p = jsonStr.toNativeUtf8();
+    try {
+      final res = _consumeCString(_lib, fn(p));
+      return _unwrapResponse(res) as bool;
+    } finally {
+      calloc.free(p);
+    }
+  }
+
+  List<Track> getLikedTracksSync() {
+    final fn = _lib.lookupFunction<_NoArgNative, _NoArgDart>('spohrdz_get_liked');
+    final res = _consumeCString(_lib, fn());
+    final list = _unwrapResponse(res) as List<dynamic>;
+    return list.map((e) => Track.fromJson(e as Map<String, dynamic>)).toList();
+  }
+
+  List<Playlist> listPlaylistsSync() {
+    final fn = _lib.lookupFunction<_NoArgNative, _NoArgDart>('spohrdz_list_playlists');
+    final res = _consumeCString(_lib, fn());
+    final list = _unwrapResponse(res) as List<dynamic>;
+    return list.map((e) => Playlist.fromJson(e as Map<String, dynamic>)).toList();
+  }
+
+  Playlist createPlaylistSync(String name, String description) {
+    final fn = _lib.lookupFunction<_Str2Native, _Str2Dart>('spohrdz_create_playlist');
+    final p1 = name.toNativeUtf8();
+    final p2 = description.toNativeUtf8();
+    try {
+      final res = _consumeCString(_lib, fn(p1, p2));
+      return Playlist.fromJson(_unwrapResponse(res) as Map<String, dynamic>);
+    } finally {
+      calloc.free(p1);
+      calloc.free(p2);
+    }
+  }
+
+  void addToPlaylistSync(int playlistId, Track track) {
+    final jsonStr = track.toJsonString();
+    final fn = _lib.lookupFunction<_Int64StrNative, _Int64StrDart>('spohrdz_add_to_playlist');
+    final p = jsonStr.toNativeUtf8();
+    try {
+      final res = _consumeCString(_lib, fn(playlistId, p));
+      _unwrapResponse(res);
+    } finally {
+      calloc.free(p);
+    }
+  }
+
+  List<Track> getPlaylistTracksSync(int playlistId) {
+    final fn = _lib.lookupFunction<_Int64Native, _Int64Dart>('spohrdz_get_playlist_tracks');
+    final res = _consumeCString(_lib, fn(playlistId));
+    final list = _unwrapResponse(res) as List<dynamic>;
+    return list.map((e) => Track.fromJson(e as Map<String, dynamic>)).toList();
   }
 
   Future<void> recordPlay(Track track, double listenRatio) async {

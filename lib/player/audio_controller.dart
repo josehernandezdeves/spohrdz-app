@@ -478,16 +478,15 @@ class PlayerController extends ChangeNotifier {
 
   Future<Map<String, dynamic>> exportLibraryData() async {
     try {
-      final liked = await RustEngine.instance.getLikedTracks();
-      final feed = await RustEngine.instance.getHomeFeed();
-      final pls = await RustEngine.instance.listPlaylists();
+      final liked = RustEngine.instance.getLikedTracksSync();
+      final pls = RustEngine.instance.listPlaylistsSync();
       final playlistsData = <Map<String, dynamic>>[];
       for (final p in pls) {
-        final tracks = await RustEngine.instance.getPlaylistTracks(p.id);
+        final tracks = RustEngine.instance.getPlaylistTracksSync(p.id);
         playlistsData.add({
           'name': p.name,
           'description': p.description,
-          'tracks': tracks.map((t) => t.toJson()).toList(),
+          'tracks': tracks.take(60).map((t) => t.toJson()).toList(),
         });
       }
       final searchHistory = await RustEngine.instance.getSearchHistory();
@@ -495,13 +494,12 @@ class PlayerController extends ChangeNotifier {
       final onboardingDone = prefs.getBool('spohrdz_onboarding_done_v1') ?? true;
 
       return {
-        'likedTracks': liked.map((t) => t.toJson()).toList(),
-        'recentTracks': feed.recent.map((t) => t.toJson()).toList(),
-        'topGenres': feed.topGenres,
+        'likedTracks': liked.take(150).map((t) => t.toJson()).toList(),
+        'recentTracks': liked.take(50).map((t) => t.toJson()).toList(),
         'playlists': playlistsData,
-        'searchHistory': searchHistory,
+        'searchHistory': searchHistory.take(20).toList(),
         'onboardingDone': onboardingDone,
-        'queue': _queue.map((t) => t.toJson()).toList(),
+        'queue': _queue.take(50).map((t) => t.toJson()).toList(),
         'currentTrack': currentTrack?.toJson(),
       };
     } catch (e) {
@@ -516,31 +514,31 @@ class PlayerController extends ChangeNotifier {
     try {
       debugPrint('[P2P Sync] Importing library data from peer...');
 
-      // 1. Process recent tracks (recreates listening history and affinities in SQLite)
+      // 1. Process recent tracks directly (instant, safe, 0 isolates)
       final rawRecent = data['recentTracks'] as List<dynamic>? ?? [];
       for (final r in rawRecent) {
         try {
           final t = Track.fromJson(r as Map<String, dynamic>);
-          await RustEngine.instance.recordPlay(t, 1.0);
+          RustEngine.instance.recordPlaySync(t, 1.0);
         } catch (_) {}
       }
 
-      // 2. Process liked tracks
+      // 2. Process liked tracks directly
       final rawLiked = data['likedTracks'] as List<dynamic>? ?? [];
-      final localLiked = await RustEngine.instance.getLikedTracks();
+      final localLiked = RustEngine.instance.getLikedTracksSync();
       final localLikedIds = localLiked.map((t) => t.id).toSet();
       for (final l in rawLiked) {
         try {
           final t = Track.fromJson(l as Map<String, dynamic>);
           if (!localLikedIds.contains(t.id)) {
-            await RustEngine.instance.toggleLike(t);
+            RustEngine.instance.toggleLikeSync(t);
           }
         } catch (_) {}
       }
 
-      // 3. Process playlists
+      // 3. Process playlists directly
       final rawPlaylists = data['playlists'] as List<dynamic>? ?? [];
-      final localPlaylists = await RustEngine.instance.listPlaylists();
+      final localPlaylists = RustEngine.instance.listPlaylistsSync();
       for (final p in rawPlaylists) {
         try {
           final map = p as Map<String, dynamic>;
@@ -555,17 +553,17 @@ class PlayerController extends ChangeNotifier {
 
           int plId = targetPl.id;
           if (plId == -1) {
-            final created = await RustEngine.instance.createPlaylist(name, desc);
+            final created = RustEngine.instance.createPlaylistSync(name, desc);
             plId = created.id;
           }
 
-          final existingTracks = plId != -1 ? await RustEngine.instance.getPlaylistTracks(plId) : <Track>[];
+          final existingTracks = plId != -1 ? RustEngine.instance.getPlaylistTracksSync(plId) : <Track>[];
           final existingIds = existingTracks.map((t) => t.id).toSet();
 
           for (final tr in rawTracks) {
             final t = Track.fromJson(tr as Map<String, dynamic>);
             if (!existingIds.contains(t.id)) {
-              await RustEngine.instance.addToPlaylist(plId, t);
+              RustEngine.instance.addToPlaylistSync(plId, t);
             }
           }
         } catch (_) {}
