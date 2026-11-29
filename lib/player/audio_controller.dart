@@ -59,10 +59,11 @@ class SpohrdzAudioHandler extends BaseAudioHandler with SeekHandler {
 
     _eventSub = p.playbackEventStream.listen((ev) {
       if (!identical(p, player)) return;
-      playbackState.add(_transformEvent(ev));
+      _broadcastState();
     });
     _stateSub = p.processingStateStream.listen((state) {
       if (!identical(p, player)) return;
+      _broadcastState();
       if (state == ProcessingState.completed) {
         onTrackCompletedCallback?.call();
       }
@@ -77,8 +78,45 @@ class SpohrdzAudioHandler extends BaseAudioHandler with SeekHandler {
     });
     _playingSub = p.playingStream.listen((pl) {
       if (!identical(p, player)) return;
+      _broadcastState();
       onPlayingChanged?.call(pl);
     });
+  }
+
+  void _broadcastState() {
+    playbackState.add(
+      PlaybackState(
+        controls: [
+          MediaControl.skipToPrevious,
+          if (player.playing) MediaControl.pause else MediaControl.play,
+          MediaControl.skipToNext,
+          MediaControl.stop,
+        ],
+        systemActions: const {
+          MediaAction.seek,
+          MediaAction.seekForward,
+          MediaAction.seekBackward,
+          MediaAction.skipToPrevious,
+          MediaAction.skipToNext,
+          MediaAction.play,
+          MediaAction.pause,
+          MediaAction.playPause,
+          MediaAction.stop,
+        },
+        androidCompactActionIndices: const [0, 1, 2],
+        processingState: const {
+          ProcessingState.idle: AudioProcessingState.idle,
+          ProcessingState.loading: AudioProcessingState.loading,
+          ProcessingState.buffering: AudioProcessingState.buffering,
+          ProcessingState.ready: AudioProcessingState.ready,
+          ProcessingState.completed: AudioProcessingState.completed,
+        }[player.processingState]!,
+        playing: player.playing,
+        updatePosition: player.position,
+        bufferedPosition: player.bufferedPosition,
+        speed: player.speed,
+      ),
+    );
   }
 
   Future<void> _rampVolumeFor(AudioPlayer target, double from, double to, int durationMs) async {
@@ -109,34 +147,6 @@ class SpohrdzAudioHandler extends BaseAudioHandler with SeekHandler {
   Future<void> _initSession() async {
     final session = await AudioSession.instance;
     await session.configure(const AudioSessionConfiguration.music());
-  }
-
-  PlaybackState _transformEvent(PlaybackEvent event) {
-    return PlaybackState(
-      controls: [
-        MediaControl.skipToPrevious,
-        if (player.playing) MediaControl.pause else MediaControl.play,
-        MediaControl.skipToNext,
-      ],
-      systemActions: const {
-        MediaAction.seek,
-        MediaAction.seekForward,
-        MediaAction.seekBackward,
-      },
-      androidCompactActionIndices: const [0, 1, 2],
-      processingState: const {
-        ProcessingState.idle: AudioProcessingState.idle,
-        ProcessingState.loading: AudioProcessingState.loading,
-        ProcessingState.buffering: AudioProcessingState.buffering,
-        ProcessingState.ready: AudioProcessingState.ready,
-        ProcessingState.completed: AudioProcessingState.completed,
-      }[player.processingState]!,
-      playing: player.playing,
-      updatePosition: player.position,
-      bufferedPosition: player.bufferedPosition,
-      speed: player.speed,
-      queueIndex: event.currentIndex,
-    );
   }
 
   Future<void> _setSourceOnPlayer(AudioPlayer p, Track track, StreamInfo stream) async {
@@ -190,6 +200,7 @@ class SpohrdzAudioHandler extends BaseAudioHandler with SeekHandler {
         artUri: artUri,
       ),
     );
+    _broadcastState();
 
     final cfMs = crossfade ? (crossfadeSec * 1000) : 0;
 
@@ -272,6 +283,7 @@ class SpohrdzAudioHandler extends BaseAudioHandler with SeekHandler {
 
   @override
   Future<void> play() async {
+    _broadcastState();
     if (fadeDurationMs > 0) {
       await player.setVolume(0.0);
       unawaited(player.play());
@@ -280,15 +292,18 @@ class SpohrdzAudioHandler extends BaseAudioHandler with SeekHandler {
       await player.setVolume(1.0);
       await player.play();
     }
+    _broadcastState();
   }
 
   @override
   Future<void> pause() async {
+    _broadcastState();
     if (fadeDurationMs > 0 && player.playing) {
       await _rampVolume(player.volume, 0.0, (fadeDurationMs * 0.45).round());
     }
     await player.pause();
     await player.setVolume(1.0);
+    _broadcastState();
   }
 
   @override
