@@ -58,18 +58,27 @@ class SpohrdzAudioHandler extends BaseAudioHandler with SeekHandler {
     _playingSub?.cancel();
 
     _eventSub = p.playbackEventStream.listen((ev) {
+      if (!identical(p, player)) return;
       playbackState.add(_transformEvent(ev));
     });
     _stateSub = p.processingStateStream.listen((state) {
+      if (!identical(p, player)) return;
       if (state == ProcessingState.completed) {
         onTrackCompletedCallback?.call();
       }
     });
-    _posSub = p.positionStream.listen((pos) => onPositionChanged?.call(pos));
+    _posSub = p.positionStream.listen((pos) {
+      if (!identical(p, player)) return;
+      onPositionChanged?.call(pos);
+    });
     _durSub = p.durationStream.listen((d) {
+      if (!identical(p, player)) return;
       if (d != null) onDurationChanged?.call(d);
     });
-    _playingSub = p.playingStream.listen((pl) => onPlayingChanged?.call(pl));
+    _playingSub = p.playingStream.listen((pl) {
+      if (!identical(p, player)) return;
+      onPlayingChanged?.call(pl);
+    });
   }
 
   Future<void> _rampVolumeFor(AudioPlayer target, double from, double to, int durationMs) async {
@@ -186,6 +195,10 @@ class SpohrdzAudioHandler extends BaseAudioHandler with SeekHandler {
 
     // True overlapping A/B crossfade when transitioning naturally near track end
     if (cfMs >= 1000 && player.playing) {
+      // Immediately detach completion/position listeners from outgoing player so it can NEVER trigger a second next()
+      _stateSub?.cancel();
+      _posSub?.cancel();
+
       // Dispose any stale outgoing player
       if (_outgoingPlayer != null) {
         final stale = _outgoingPlayer!;
@@ -193,11 +206,16 @@ class SpohrdzAudioHandler extends BaseAudioHandler with SeekHandler {
         unawaited(stale.stop().then((_) => stale.dispose()));
       }
 
+      final outgoing = player;
       final incoming = _createConfiguredPlayer(attachFx: false);
-      await _setSourceOnPlayer(incoming, track, stream);
+      try {
+        await _setSourceOnPlayer(incoming, track, stream);
+      } catch (e) {
+        unawaited(incoming.dispose());
+        rethrow;
+      }
       await incoming.setVolume(0.0);
 
-      final outgoing = player;
       _outgoingPlayer = outgoing;
       player = incoming;
       _attachPlayerListeners(incoming);
@@ -634,6 +652,9 @@ class PlayerController extends ChangeNotifier {
   }
 
   Future<void> _onTrackCompleted() async {
+    // Ignore completion events if a crossfade or track load is already advancing the queue
+    if (_crossfadeTriggeredForCurrent || _isLoadingTrack) return;
+
     final curr = currentTrack;
     if (curr != null) {
       try {
@@ -651,6 +672,7 @@ class PlayerController extends ChangeNotifier {
   }
 
   Future<void> next({bool fromCompletion = false, bool useCrossfade = false}) async {
+    if (_isLoadingTrack) return;
     if (!fromCompletion) {
       await _recordCurrentProgress();
     }
