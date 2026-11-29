@@ -4,13 +4,20 @@ import 'package:image_picker/image_picker.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../core/app_updater.dart';
+import '../player/audio_controller.dart';
 import '../theme/theme_controller.dart';
+import '../widgets/audio_fx_sheet.dart';
 import '../widgets/glass_widgets.dart';
 
 class ThemeStudioScreen extends StatelessWidget {
   final ThemeController theme;
+  final PlayerController player;
 
-  const ThemeStudioScreen({super.key, required this.theme});
+  const ThemeStudioScreen({
+    super.key,
+    required this.theme,
+    required this.player,
+  });
 
   static const List<Color> _paletteSwatches = [
     Color(0xFF090C12),
@@ -376,6 +383,24 @@ class ThemeStudioScreen extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 16),
+
+        // Audio Studio shortcut
+        GlassContainer(
+          theme: theme,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+          child: ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(LucideIcons.slidersVertical, color: accent),
+            title: Text('Estudio de Audio', style: TextStyle(color: text, fontWeight: FontWeight.w600, fontSize: 14.5)),
+            subtitle: Text(
+              'Crossfade (${player.crossfadeSec}s), Ecualizador, Fade y Volumen',
+              style: TextStyle(color: sub, fontSize: 12),
+            ),
+            trailing: Icon(LucideIcons.chevronRight, color: sub, size: 18),
+            onTap: () => AudioFxSheet.show(context, theme, player),
+          ),
+        ),
+        const SizedBox(height: 12),
 
         // Auto-Updater section
         GlassContainer(

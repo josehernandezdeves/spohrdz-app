@@ -99,6 +99,40 @@ class AudioFxSheet extends StatelessWidget {
                       children: [
                         Row(
                           children: [
+                            Icon(LucideIcons.gitCompareArrows, color: accent, size: 17),
+                            const SizedBox(width: 8),
+                            Text('Crossfade entre canciones', style: TextStyle(color: text, fontWeight: FontWeight.w600)),
+                          ],
+                        ),
+                        Text(
+                          player.crossfadeSec == 0
+                              ? 'Desactivado'
+                              : '${player.crossfadeSec} s',
+                          style: TextStyle(color: accent, fontSize: 12.5, fontWeight: FontWeight.w600),
+                        ),
+                      ],
+                    ),
+                    SliderTheme(
+                      data: SliderThemeData(
+                        activeTrackColor: accent,
+                        inactiveTrackColor: text.withValues(alpha: 0.14),
+                        thumbColor: accent,
+                        trackHeight: 3,
+                      ),
+                      child: Slider(
+                        value: player.crossfadeSec.toDouble(),
+                        min: 0,
+                        max: 12,
+                        divisions: 12,
+                        onChanged: (v) => player.setCrossfadeSec(v.round()),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Row(
+                          children: [
                             Icon(LucideIcons.audioWaveform, color: accent, size: 17),
                             const SizedBox(width: 8),
                             Text('Efecto Fade suave', style: TextStyle(color: text, fontWeight: FontWeight.w600)),

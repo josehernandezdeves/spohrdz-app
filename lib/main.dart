@@ -385,7 +385,7 @@ class _MainShellState extends State<MainShell> {
                       player: widget.player,
                       onOpenTrackMenu: _openTrackMenu,
                     ),
-                    ThemeStudioScreen(theme: theme),
+                    ThemeStudioScreen(theme: theme, player: widget.player),
                   ],
                 ),
               ),

@@ -13,47 +13,88 @@ import '../theme/theme_controller.dart';
 class SpohrdzAudioHandler extends BaseAudioHandler with SeekHandler {
   final AndroidEqualizer equalizer = AndroidEqualizer();
   final AndroidLoudnessEnhancer loudnessEnhancer = AndroidLoudnessEnhancer();
-  late final AudioPlayer player;
+  AudioPlayer player = AudioPlayer();
+  AudioPlayer? _outgoingPlayer;
 
   int fadeDurationMs = 1200;
-  bool _fading = false;
+  int crossfadeSec = 4;
+  double _currentSpeed = 1.0;
 
+  StreamSubscription<PlaybackEvent>? _eventSub;
+  StreamSubscription<ProcessingState>? _stateSub;
+  StreamSubscription<Duration>? _posSub;
+  StreamSubscription<Duration?>? _durSub;
+  StreamSubscription<bool>? _playingSub;
+
+  void Function(Duration)? onPositionChanged;
+  void Function(Duration)? onDurationChanged;
+  void Function(bool)? onPlayingChanged;
   Future<void> Function()? onSkipNextCallback;
   Future<void> Function()? onSkipPreviousCallback;
   Future<void> Function()? onTrackCompletedCallback;
 
   SpohrdzAudioHandler() {
-    player = AudioPlayer(
-      audioPipeline: AudioPipeline(
-        androidAudioEffects: [equalizer, loudnessEnhancer],
-      ),
-    );
+    player = _createConfiguredPlayer(attachFx: true);
+    _attachPlayerListeners(player);
     _initSession();
-    player.playbackEventStream.map(_transformEvent).pipe(playbackState);
-    player.processingStateStream.listen((state) {
+  }
+
+  AudioPlayer _createConfiguredPlayer({required bool attachFx}) {
+    if (attachFx) {
+      return AudioPlayer(
+        audioPipeline: AudioPipeline(
+          androidAudioEffects: [equalizer, loudnessEnhancer],
+        ),
+      );
+    }
+    return AudioPlayer();
+  }
+
+  void _attachPlayerListeners(AudioPlayer p) {
+    _eventSub?.cancel();
+    _stateSub?.cancel();
+    _posSub?.cancel();
+    _durSub?.cancel();
+    _playingSub?.cancel();
+
+    _eventSub = p.playbackEventStream.listen((ev) {
+      playbackState.add(_transformEvent(ev));
+    });
+    _stateSub = p.processingStateStream.listen((state) {
       if (state == ProcessingState.completed) {
         onTrackCompletedCallback?.call();
       }
     });
+    _posSub = p.positionStream.listen((pos) => onPositionChanged?.call(pos));
+    _durSub = p.durationStream.listen((d) {
+      if (d != null) onDurationChanged?.call(d);
+    });
+    _playingSub = p.playingStream.listen((pl) => onPlayingChanged?.call(pl));
+  }
+
+  Future<void> _rampVolumeFor(AudioPlayer target, double from, double to, int durationMs) async {
+    if (durationMs <= 50) {
+      try {
+        await target.setVolume(to);
+      } catch (_) {}
+      return;
+    }
+    const steps = 16;
+    final stepDelay = Duration(milliseconds: (durationMs / steps).round().clamp(15, 250));
+    for (int i = 0; i <= steps; i++) {
+      final t = i / steps;
+      final eased = t * t * (3 - 2 * t);
+      try {
+        await target.setVolume((from + (to - from) * eased).clamp(0.0, 1.0));
+      } catch (_) {
+        break;
+      }
+      if (i < steps) await Future.delayed(stepDelay);
+    }
   }
 
   Future<void> _rampVolume(double from, double to, int durationMs) async {
-    if (durationMs <= 50) {
-      await player.setVolume(to);
-      return;
-    }
-    _fading = true;
-    const steps = 12;
-    final stepDelay = Duration(milliseconds: (durationMs / steps).round().clamp(12, 120));
-    for (int i = 0; i <= steps; i++) {
-      if (!_fading) break;
-      final t = i / steps;
-      // Smooth ease-in-out curve
-      final eased = t * t * (3 - 2 * t);
-      await player.setVolume((from + (to - from) * eased).clamp(0.0, 1.0));
-      if (i < steps) await Future.delayed(stepDelay);
-    }
-    _fading = false;
+    await _rampVolumeFor(player, from, to, durationMs);
   }
 
   Future<void> _initSession() async {
@@ -89,9 +130,39 @@ class SpohrdzAudioHandler extends BaseAudioHandler with SeekHandler {
     );
   }
 
+  Future<void> _setSourceOnPlayer(AudioPlayer p, Track track, StreamInfo stream) async {
+    if (stream.isLocal) {
+      await p.setAudioSource(AudioSource.file(stream.url));
+    } else {
+      bool loaded = false;
+      try {
+        await p.setAudioSource(AudioSource.uri(Uri.parse(stream.url)));
+        loaded = true;
+      } catch (_) {
+        try {
+          await p.setAudioSource(
+            AudioSource.uri(Uri.parse(stream.url), headers: stream.headers),
+          );
+          loaded = true;
+        } catch (_) {}
+      }
+
+      if (!loaded) {
+        final cachedPath = await RustEngine.instance.cacheAudio(track.id);
+        await p.setAudioSource(AudioSource.file(cachedPath));
+      }
+    }
+    if (_currentSpeed != 1.0) {
+      try {
+        await p.setSpeed(_currentSpeed);
+      } catch (_) {}
+    }
+  }
+
   Future<void> playSource({
     required Track track,
     required StreamInfo stream,
+    bool crossfade = false,
   }) async {
     Uri? artUri;
     if (track.localCoverPath != null && File(track.localCoverPath!).existsSync()) {
@@ -111,32 +182,60 @@ class SpohrdzAudioHandler extends BaseAudioHandler with SeekHandler {
       ),
     );
 
-    // Fade out current track smoothly before switching
+    final cfMs = crossfade ? (crossfadeSec * 1000) : 0;
+
+    // True overlapping A/B crossfade when transitioning naturally near track end
+    if (cfMs >= 1000 && player.playing) {
+      // Dispose any stale outgoing player
+      if (_outgoingPlayer != null) {
+        final stale = _outgoingPlayer!;
+        _outgoingPlayer = null;
+        unawaited(stale.stop().then((_) => stale.dispose()));
+      }
+
+      final incoming = _createConfiguredPlayer(attachFx: false);
+      await _setSourceOnPlayer(incoming, track, stream);
+      await incoming.setVolume(0.0);
+
+      final outgoing = player;
+      _outgoingPlayer = outgoing;
+      player = incoming;
+      _attachPlayerListeners(incoming);
+
+      final realDur = incoming.duration;
+      if (realDur != null && mediaItem.value != null) {
+        mediaItem.add(mediaItem.value!.copyWith(duration: realDur));
+      }
+
+      unawaited(incoming.play());
+      // Overlap fade-out of outgoing track and fade-in of incoming track simultaneously
+      unawaited(
+        _rampVolumeFor(outgoing, outgoing.volume, 0.0, cfMs).then((_) async {
+          try {
+            await outgoing.stop();
+            await outgoing.dispose();
+          } catch (_) {}
+          if (identical(_outgoingPlayer, outgoing)) {
+            _outgoingPlayer = null;
+          }
+        }),
+      );
+      await _rampVolumeFor(incoming, 0.0, 1.0, cfMs);
+      return;
+    }
+
+    // Standard switch (manual tap / skip): clean fade-out then fade-in
+    if (_outgoingPlayer != null) {
+      final stale = _outgoingPlayer!;
+      _outgoingPlayer = null;
+      unawaited(stale.stop().then((_) => stale.dispose()));
+    }
+
     if (player.playing && fadeDurationMs > 0) {
       await _rampVolume(player.volume, 0.0, (fadeDurationMs * 0.55).round());
     }
 
-    if (stream.isLocal) {
-      await player.setAudioSource(AudioSource.file(stream.url));
-    } else {
-      bool loaded = false;
-      try {
-        await player.setAudioSource(AudioSource.uri(Uri.parse(stream.url)));
-        loaded = true;
-      } catch (_) {
-        try {
-          await player.setAudioSource(
-            AudioSource.uri(Uri.parse(stream.url), headers: stream.headers),
-          );
-          loaded = true;
-        } catch (_) {}
-      }
-
-      if (!loaded) {
-        final cachedPath = await RustEngine.instance.cacheAudio(track.id);
-        await player.setAudioSource(AudioSource.file(cachedPath));
-      }
-    }
+    await _setSourceOnPlayer(player, track, stream);
 
     final realDur = player.duration;
     if (realDur != null && mediaItem.value != null) {
@@ -232,6 +331,12 @@ class PlayerController extends ChangeNotifier {
     'Noche': [0.66, 0.60, 0.48, 0.44, 0.38],
   };
 
+  // Crossfade pre-resolution cache
+  String? _preResolvedTrackId;
+  StreamInfo? _preResolvedStream;
+  bool _crossfadeTriggeredForCurrent = false;
+  bool _preResolvingNext = false;
+
   PlayerController({
     required this.audioHandler,
     required this.themeController,
@@ -241,24 +346,56 @@ class PlayerController extends ChangeNotifier {
     audioHandler.onTrackCompletedCallback = _onTrackCompleted;
     _loadAudioFxPrefs();
 
-    audioHandler.player.positionStream.listen((p) {
-      // Only update lightweight ValueNotifier so the whole UI never rebuilds every 200ms
+    audioHandler.onPositionChanged = (p) {
       if ((p.inMilliseconds - positionNotifier.value.inMilliseconds).abs() >= 250 ||
           p == Duration.zero) {
         positionNotifier.value = p;
+        _checkCrossfadeTrigger(p);
       }
-    });
-    audioHandler.player.durationStream.listen((d) {
-      if (d != null) {
-        durationNotifier.value = d;
-      }
-    });
-    audioHandler.player.playingStream.listen((playing) {
+    };
+    audioHandler.onDurationChanged = (d) {
+      durationNotifier.value = d;
+    };
+    audioHandler.onPlayingChanged = (playing) {
       if (_isPlaying != playing) {
         _isPlaying = playing;
         notifyListeners();
       }
-    });
+    };
+  }
+
+  void _checkCrossfadeTrigger(Duration pos) {
+    final cfSec = audioHandler.crossfadeSec;
+    if (cfSec <= 0 || _repeatOne || !_isPlaying || _isLoadingTrack) return;
+    final dur = durationNotifier.value;
+    if (dur.inSeconds < cfSec + 6) return;
+
+    final remainingSec = (dur.inMilliseconds - pos.inMilliseconds) / 1000.0;
+
+    // 1. Pre-resolve next track URL 8 seconds before crossfade starts so transition is instant
+    if (remainingSec <= cfSec + 8.0 && remainingSec > cfSec && !_preResolvingNext) {
+      _preResolveNextTrack();
+    }
+
+    // 2. Trigger true overlapping crossfade when reaching the crossfade window
+    if (remainingSec <= cfSec && remainingSec > 0.4 && !_crossfadeTriggeredForCurrent) {
+      _crossfadeTriggeredForCurrent = true;
+      next(fromCompletion: true, useCrossfade: true);
+    }
+  }
+
+  Future<void> _preResolveNextTrack() async {
+    if (_queue.isEmpty || _currentIndex + 1 >= _queue.length) return;
+    final nextTrack = _queue[_currentIndex + 1];
+    if (_preResolvedTrackId == nextTrack.id && _preResolvedStream != null) return;
+    _preResolvingNext = true;
+    try {
+      final stream = await RustEngine.instance.resolveStream(nextTrack.id);
+      _preResolvedTrackId = nextTrack.id;
+      _preResolvedStream = stream;
+    } catch (_) {} finally {
+      _preResolvingNext = false;
+    }
   }
 
   List<Track> get queue => List.unmodifiable(_queue);
@@ -283,6 +420,7 @@ class PlayerController extends ChangeNotifier {
   String get eqPreset => _eqPreset;
   double get loudnessGain => _loudnessGain;
   int get fadeDurationMs => audioHandler.fadeDurationMs;
+  int get crossfadeSec => audioHandler.crossfadeSec;
   double get playbackSpeed => _playbackSpeed;
   DateTime? get sleepEndTime => _sleepEndTime;
   AndroidEqualizer get equalizer => audioHandler.equalizer;
@@ -290,6 +428,7 @@ class PlayerController extends ChangeNotifier {
   Future<void> _loadAudioFxPrefs() async {
     final prefs = await SharedPreferences.getInstance();
     audioHandler.fadeDurationMs = prefs.getInt('fx_fade_ms') ?? 1200;
+    audioHandler.crossfadeSec = prefs.getInt('fx_crossfade_sec') ?? 4;
     _eqEnabled = prefs.getBool('fx_eq_enabled') ?? false;
     _eqPreset = prefs.getString('fx_eq_preset') ?? 'Plano';
     _loudnessGain = prefs.getDouble('fx_loudness') ?? 0.0;
@@ -300,6 +439,13 @@ class PlayerController extends ChangeNotifier {
       await audioHandler.loudnessEnhancer.setTargetGain(_loudnessGain);
     } catch (_) {}
     notifyListeners();
+  }
+
+  Future<void> setCrossfadeSec(int sec) async {
+    audioHandler.crossfadeSec = sec.clamp(0, 12);
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt('fx_crossfade_sec', audioHandler.crossfadeSec);
   }
 
   Future<void> setFadeDurationMs(int ms) async {
@@ -361,6 +507,7 @@ class PlayerController extends ChangeNotifier {
 
   Future<void> setPlaybackSpeed(double speed) async {
     _playbackSpeed = speed.clamp(0.75, 1.5);
+    audioHandler._currentSpeed = _playbackSpeed;
     try {
       await audioHandler.player.setSpeed(_playbackSpeed);
     } catch (_) {}
@@ -426,19 +573,27 @@ class PlayerController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> _loadAndPlayCurrent() async {
+  Future<void> _loadAndPlayCurrent({bool useCrossfade = false}) async {
     final track = currentTrack;
     if (track == null) return;
 
     _isLoadingTrack = true;
     _errorMessage = null;
+    _crossfadeTriggeredForCurrent = false;
     positionNotifier.value = Duration.zero;
     durationNotifier.value = Duration(seconds: track.durationSec);
     notifyListeners();
 
     try {
-      final stream = await RustEngine.instance.resolveStream(track.id);
-      await audioHandler.playSource(track: track, stream: stream);
+      StreamInfo stream;
+      if (_preResolvedTrackId == track.id && _preResolvedStream != null) {
+        stream = _preResolvedStream!;
+        _preResolvedTrackId = null;
+        _preResolvedStream = null;
+      } else {
+        stream = await RustEngine.instance.resolveStream(track.id);
+      }
+      await audioHandler.playSource(track: track, stream: stream, crossfade: useCrossfade);
       // Extract cover palette AFTER playback starts so audio never waits for image decoding
       Future.delayed(const Duration(milliseconds: 300), () {
         if (currentTrack?.id == track.id) {
@@ -495,7 +650,7 @@ class PlayerController extends ChangeNotifier {
     await next(fromCompletion: true);
   }
 
-  Future<void> next({bool fromCompletion = false}) async {
+  Future<void> next({bool fromCompletion = false, bool useCrossfade = false}) async {
     if (!fromCompletion) {
       await _recordCurrentProgress();
     }
@@ -524,7 +679,7 @@ class PlayerController extends ChangeNotifier {
       }
     }
 
-    await _loadAndPlayCurrent();
+    await _loadAndPlayCurrent(useCrossfade: useCrossfade);
     _prefetchRadioIfNeeded();
   }
 
