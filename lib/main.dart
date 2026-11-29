@@ -37,13 +37,14 @@ Future<void> main() async {
   _audioHandler = await AudioService.init(
     builder: () => SpohrdzAudioHandler(),
     config: const AudioServiceConfig(
-      androidNotificationChannelId: 'com.spohrdz.audio',
+      androidNotificationChannelId: 'com.spohrdz.audio.v2',
       androidNotificationChannelName: 'Spohrdz Reproductor',
       androidNotificationChannelDescription: 'Controles multimedia de Spohrdz',
-      androidNotificationOngoing: false,
-      androidStopForegroundOnPause: false,
-      androidNotificationIcon: 'mipmap/ic_launcher',
+      androidNotificationOngoing: true,
+      androidStopForegroundOnPause: true,
+      androidNotificationIcon: 'drawable/ic_notification',
       androidShowNotificationBadge: true,
+      notificationColor: const Color(0xFF1DB954),
     ),
   );
 
