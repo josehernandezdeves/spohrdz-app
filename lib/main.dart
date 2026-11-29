@@ -13,6 +13,8 @@ import 'core/app_updater.dart';
 import 'core/rust_bridge.dart';
 import 'models/models.dart';
 import 'player/audio_controller.dart';
+import 'screens/auth_screen.dart';
+import 'screens/friends_screen.dart';
 import 'screens/home_screen.dart';
 import 'screens/library_screen.dart';
 import 'screens/now_playing_screen.dart';
@@ -21,9 +23,11 @@ import 'screens/search_screen.dart';
 import 'screens/theme_studio_screen.dart';
 import 'services/discord_rpc_service.dart';
 import 'services/p2p_sync_service.dart';
+import 'services/supabase_service.dart';
 import 'theme/theme_controller.dart';
 import 'widgets/glass_widgets.dart';
 import 'widgets/sync_pairing_sheet.dart';
+import 'widgets/wrapped_stats_sheet.dart';
 
 late SpohrdzAudioHandler _audioHandler;
 
@@ -36,6 +40,7 @@ Future<void> main() async {
 
   final dir = await getApplicationDocumentsDirectory();
   await RustEngine.instance.init(dir.path);
+  await SupabaseService.instance.init();
   if (Platform.isWindows) {
     await DiscordRpcService.instance.init();
   }
@@ -64,6 +69,13 @@ Future<void> main() async {
     themeController: themeController,
   );
 
+  if (SupabaseService.instance.isLoggedIn) {
+    // Hybrid sync: merge cloud <-> local in background without blocking startup
+    Future.delayed(const Duration(seconds: 1), () {
+      playerController.syncWithCloud();
+    });
+  }
+
   runApp(SpohrdzApp(
     themeController: themeController,
     playerController: playerController,
@@ -89,6 +101,7 @@ class SpohrdzApp extends StatefulWidget {
 
 class _SpohrdzAppState extends State<SpohrdzApp> {
   late bool _showOnboarding;
+  bool _offlineBypass = false;
 
   @override
   void initState() {
@@ -102,13 +115,49 @@ class _SpohrdzAppState extends State<SpohrdzApp> {
     if (mounted) {
       setState(() => _showOnboarding = false);
     }
+    widget.playerController.scheduleCloudSync();
   }
 
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
-      animation: widget.themeController,
+      animation: Listenable.merge([widget.themeController, SupabaseService.instance]),
       builder: (context, _) {
+        final sb = SupabaseService.instance;
+        Widget homeWidget;
+        if (!sb.isLoggedIn && !_offlineBypass) {
+          homeWidget = AuthScreen(
+            theme: widget.themeController,
+            onAuthenticated: () async {
+              // Automatically migrate existing local SQLite data to Supabase & pull cloud library
+              await widget.playerController.syncWithCloud();
+              final prefs = await SharedPreferences.getInstance();
+              final done = prefs.getBool('spohrdz_onboarding_done_v1') ?? false;
+              if (mounted) {
+                setState(() {
+                  _offlineBypass = false;
+                  _showOnboarding = !done;
+                });
+              }
+            },
+            onContinueOffline: () {
+              setState(() => _offlineBypass = true);
+            },
+          );
+        } else if (_showOnboarding) {
+          homeWidget = OnboardingScreen(
+            theme: widget.themeController,
+            onFinished: _completeOnboarding,
+          );
+        } else {
+          homeWidget = MainShell(
+            theme: widget.themeController,
+            player: widget.playerController,
+            onOpenTasteSurvey: () => setState(() => _showOnboarding = true),
+            onOpenAuth: () => setState(() => _offlineBypass = false),
+          );
+        }
+
         return MaterialApp(
           title: 'Spohrdz',
           debugShowCheckedModeBanner: false,
@@ -124,16 +173,7 @@ class _SpohrdzAppState extends State<SpohrdzApp> {
             ),
             useMaterial3: true,
           ),
-          home: _showOnboarding
-              ? OnboardingScreen(
-                  theme: widget.themeController,
-                  onFinished: _completeOnboarding,
-                )
-              : MainShell(
-                  theme: widget.themeController,
-                  player: widget.playerController,
-                  onOpenTasteSurvey: () => setState(() => _showOnboarding = true),
-                ),
+          home: homeWidget,
         );
       },
     );
@@ -144,12 +184,14 @@ class MainShell extends StatefulWidget {
   final ThemeController theme;
   final PlayerController player;
   final VoidCallback onOpenTasteSurvey;
+  final VoidCallback onOpenAuth;
 
   const MainShell({
     super.key,
     required this.theme,
     required this.player,
     required this.onOpenTasteSurvey,
+    required this.onOpenAuth,
   });
 
   @override
@@ -249,6 +291,14 @@ class _MainShellState extends State<MainShell> {
                 },
               ),
               ListTile(
+                leading: Icon(LucideIcons.listStart, color: accent),
+                title: Text('Reproducir a continuación', style: TextStyle(color: text)),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  widget.player.playNext(track);
+                },
+              ),
+              ListTile(
                 leading: Icon(LucideIcons.listMusic, color: text),
                 title: Text('Añadir a la cola', style: TextStyle(color: text)),
                 onTap: () {
@@ -336,61 +386,80 @@ class _MainShellState extends State<MainShell> {
     final isDesktop = screenWidth >= 750;
 
     return AnimatedBuilder(
-      animation: Listenable.merge([widget.theme, widget.player]),
+      animation: Listenable.merge([widget.theme, widget.player, SupabaseService.instance]),
       builder: (context, _) {
         final theme = widget.theme;
         final cfg = theme.config;
         final curr = widget.player.currentTrack;
+        final pendingFriends = SupabaseService.instance.pendingRequestCount;
 
         if (isDesktop) {
-          return Scaffold(
-            backgroundColor: theme.effectiveBackground,
-            body: Column(
-              children: [
-                Expanded(
-                  child: Row(
-                    children: [
-                      _DesktopSidebar(
-                        tabIndex: _tabIndex,
-                        theme: theme,
-                        onTabSelected: (i) => setState(() => _tabIndex = i),
-                        onOpenSync: () => SyncPairingSheet.show(context, theme, player: widget.player),
+          return CallbackShortcuts(
+            bindings: <ShortcutActivator, VoidCallback>{
+              const SingleActivator(LogicalKeyboardKey.arrowRight, control: true): () => widget.player.next(),
+              const SingleActivator(LogicalKeyboardKey.arrowLeft, control: true): () => widget.player.previous(),
+              const SingleActivator(LogicalKeyboardKey.keyM, control: true): () => widget.player.toggleMute(),
+              const SingleActivator(LogicalKeyboardKey.space, control: true): () => widget.player.togglePlayPause(),
+            },
+            child: Focus(
+              autofocus: true,
+              child: Scaffold(
+                backgroundColor: theme.effectiveBackground,
+                body: Column(
+                  children: [
+                    Expanded(
+                      child: Row(
+                        children: [
+                          _DesktopSidebar(
+                            tabIndex: _tabIndex,
+                            theme: theme,
+                            pendingFriendRequests: pendingFriends,
+                            onTabSelected: (i) => setState(() => _tabIndex = i),
+                            onOpenSync: () => SyncPairingSheet.show(context, theme, player: widget.player),
+                            onOpenWrapped: () => WrappedStatsSheet.show(context, theme, widget.player),
+                          ),
+                          Expanded(
+                            child: IndexedStack(
+                              index: _tabIndex,
+                              children: [
+                                HomeScreen(
+                                  theme: theme,
+                                  player: widget.player,
+                                  onNavigateTab: (i) => setState(() => _tabIndex = i),
+                                  onOpenTrackMenu: _openTrackMenu,
+                                  onOpenTasteSurvey: widget.onOpenTasteSurvey,
+                                ),
+                                SearchScreen(
+                                  theme: theme,
+                                  player: widget.player,
+                                  onOpenTrackMenu: _openTrackMenu,
+                                ),
+                                LibraryScreen(
+                                  theme: theme,
+                                  player: widget.player,
+                                  onOpenTrackMenu: _openTrackMenu,
+                                ),
+                                FriendsProfileScreen(
+                                  theme: theme,
+                                  player: widget.player,
+                                  onOpenAuth: widget.onOpenAuth,
+                                ),
+                                ThemeStudioScreen(theme: theme, player: widget.player),
+                              ],
+                            ),
+                          ),
+                        ],
                       ),
-                      Expanded(
-                        child: IndexedStack(
-                          index: _tabIndex,
-                          children: [
-                            HomeScreen(
-                              theme: theme,
-                              player: widget.player,
-                              onNavigateTab: (i) => setState(() => _tabIndex = i),
-                              onOpenTrackMenu: _openTrackMenu,
-                              onOpenTasteSurvey: widget.onOpenTasteSurvey,
-                            ),
-                            SearchScreen(
-                              theme: theme,
-                              player: widget.player,
-                              onOpenTrackMenu: _openTrackMenu,
-                            ),
-                            LibraryScreen(
-                              theme: theme,
-                              player: widget.player,
-                              onOpenTrackMenu: _openTrackMenu,
-                            ),
-                            ThemeStudioScreen(theme: theme, player: widget.player),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
+                    ),
+                    _DesktopBottomBar(
+                      track: curr,
+                      theme: theme,
+                      player: widget.player,
+                      onOpenTrackMenu: _openTrackMenu,
+                    ),
+                  ],
                 ),
-                _DesktopBottomBar(
-                  track: curr,
-                  theme: theme,
-                  player: widget.player,
-                  onOpenTrackMenu: _openTrackMenu,
-                ),
-              ],
+              ),
             ),
           );
         }
@@ -470,6 +539,11 @@ class _MainShellState extends State<MainShell> {
                       player: widget.player,
                       onOpenTrackMenu: _openTrackMenu,
                     ),
+                    FriendsProfileScreen(
+                      theme: theme,
+                      player: widget.player,
+                      onOpenAuth: widget.onOpenAuth,
+                    ),
                     ThemeStudioScreen(theme: theme, player: widget.player),
                   ],
                 ),
@@ -532,11 +606,19 @@ class _MainShellState extends State<MainShell> {
                             onTap: () => setState(() => _tabIndex = 2),
                           ),
                           _NavItem(
-                            icon: LucideIcons.palette,
-                            label: 'Tema',
+                            icon: LucideIcons.users,
+                            label: 'Amigos',
                             active: _tabIndex == 3,
+                            badgeCount: pendingFriends,
                             theme: theme,
                             onTap: () => setState(() => _tabIndex = 3),
+                          ),
+                          _NavItem(
+                            icon: LucideIcons.palette,
+                            label: 'Tema',
+                            active: _tabIndex == 4,
+                            theme: theme,
+                            onTap: () => setState(() => _tabIndex = 4),
                           ),
                         ],
                       ),
@@ -669,6 +751,7 @@ class _NavItem extends StatelessWidget {
   final bool active;
   final ThemeController theme;
   final VoidCallback onTap;
+  final int badgeCount;
 
   const _NavItem({
     required this.icon,
@@ -676,6 +759,7 @@ class _NavItem extends StatelessWidget {
     required this.active,
     required this.theme,
     required this.onTap,
+    this.badgeCount = 0,
   });
 
   @override
@@ -685,17 +769,38 @@ class _NavItem extends StatelessWidget {
       onTap: onTap,
       borderRadius: BorderRadius.circular(14),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, color: color, size: 22),
+            Stack(
+              clipBehavior: Clip.none,
+              children: [
+                Icon(icon, color: color, size: 22),
+                if (badgeCount > 0)
+                  Positioned(
+                    right: -6,
+                    top: -4,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFEF4444),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Text(
+                        '$badgeCount',
+                        style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w800),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
             const SizedBox(height: 2),
             Text(
               label,
               style: TextStyle(
                 color: color,
-                fontSize: 11,
+                fontSize: 10.5,
                 fontWeight: active ? FontWeight.w700 : FontWeight.w500,
               ),
             ),
@@ -709,14 +814,18 @@ class _NavItem extends StatelessWidget {
 class _DesktopSidebar extends StatelessWidget {
   final int tabIndex;
   final ThemeController theme;
+  final int pendingFriendRequests;
   final ValueChanged<int> onTabSelected;
   final VoidCallback onOpenSync;
+  final VoidCallback onOpenWrapped;
 
   const _DesktopSidebar({
     required this.tabIndex,
     required this.theme,
+    required this.pendingFriendRequests,
     required this.onTabSelected,
     required this.onOpenSync,
+    required this.onOpenWrapped,
   });
 
   @override
@@ -784,13 +893,49 @@ class _DesktopSidebar extends StatelessWidget {
           ),
           const SizedBox(height: 4),
           _DesktopNavItem(
-            icon: LucideIcons.palette,
-            label: 'Ajustes y Tema',
+            icon: LucideIcons.users,
+            label: 'Amigos y Perfil',
             active: tabIndex == 3,
+            badgeCount: pendingFriendRequests,
             theme: theme,
             onTap: () => onTabSelected(3),
           ),
+          const SizedBox(height: 4),
+          _DesktopNavItem(
+            icon: LucideIcons.palette,
+            label: 'Ajustes y Tema',
+            active: tabIndex == 4,
+            theme: theme,
+            onTap: () => onTabSelected(4),
+          ),
           const Spacer(),
+          InkWell(
+            onTap: onOpenWrapped,
+            borderRadius: BorderRadius.circular(12),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                color: accent.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: accent.withValues(alpha: 0.3)),
+              ),
+              child: Row(
+                children: [
+                  Icon(LucideIcons.barChart3, size: 17, color: accent),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Tu Wrapped y Backup',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: text, fontSize: 12.5, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
           AnimatedBuilder(
             animation: sync,
             builder: (ctx, _) {
@@ -858,6 +1003,7 @@ class _DesktopNavItem extends StatelessWidget {
   final IconData icon;
   final String label;
   final bool active;
+  final int badgeCount;
   final ThemeController theme;
   final VoidCallback onTap;
 
@@ -865,6 +1011,7 @@ class _DesktopNavItem extends StatelessWidget {
     required this.icon,
     required this.label,
     required this.active,
+    this.badgeCount = 0,
     required this.theme,
     required this.onTap,
   });
@@ -888,14 +1035,30 @@ class _DesktopNavItem extends StatelessWidget {
           children: [
             Icon(icon, size: 20, color: active ? accent : sub),
             const SizedBox(width: 12),
-            Text(
-              label,
-              style: TextStyle(
-                color: active ? text : sub,
-                fontSize: 14,
-                fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+            Expanded(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: active ? text : sub,
+                  fontSize: 14,
+                  fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                ),
               ),
             ),
+            if (badgeCount > 0)
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFEF4444),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Text(
+                  '$badgeCount',
+                  style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w800),
+                ),
+              ),
           ],
         ),
       ),

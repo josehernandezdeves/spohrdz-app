@@ -12,6 +12,8 @@ import '../services/lyrics_service.dart';
 import '../theme/theme_controller.dart';
 import '../widgets/audio_fx_sheet.dart';
 import '../widgets/glass_widgets.dart';
+import '../widgets/queue_sheet.dart';
+import '../widgets/sleep_timer_sheet.dart';
 import 'artist_profile_screen.dart';
 
 class NowPlayingScreen extends StatefulWidget {
@@ -479,7 +481,16 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                               icon: LucideIcons.listMusic,
                               label: 'Cola',
                               color: text,
-                              onTap: () => _showQueueSheet(context),
+                              onTap: () => QueueSheet.show(context, widget.theme, widget.player),
+                            ),
+                            _ActionChip(
+                              icon: LucideIcons.moon,
+                              label: 'Timer',
+                              color: (widget.player.sleepTimerRemaining != null ||
+                                      widget.player.stopAfterCurrentTrack)
+                                  ? accent
+                                  : text,
+                              onTap: () => SleepTimerSheet.show(context, widget.theme, widget.player),
                             ),
                           ],
                         ),
@@ -752,152 +763,6 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
     );
   }
 
-  void _showQueueSheet(BuildContext context) {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: widget.theme.effectiveSurface.withValues(alpha: 0.96),
-      isScrollControlled: true,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(widget.theme.config.cornerRadius)),
-      ),
-      builder: (ctx) {
-        return StatefulBuilder(
-          builder: (context, setModalState) {
-            final theme = widget.theme;
-            final player = widget.player;
-            final accent = theme.effectiveAccent;
-            final text = theme.effectiveText;
-            final sub = theme.secondaryText;
-
-            return DraggableScrollableSheet(
-              initialChildSize: 0.65,
-              minChildSize: 0.40,
-              maxChildSize: 0.92,
-              expand: false,
-              builder: (_, scrollCtrl) {
-                return Column(
-                  children: [
-                    // Handle bar
-                    Center(
-                      child: Container(
-                        margin: const EdgeInsets.only(top: 10, bottom: 6),
-                        width: 38,
-                        height: 4,
-                        decoration: BoxDecoration(
-                          color: sub.withValues(alpha: 0.3),
-                          borderRadius: BorderRadius.circular(2),
-                        ),
-                      ),
-                    ),
-
-                    // Smart Autoplay (Radio Infinita) Banner
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 6, 16, 12),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                        decoration: BoxDecoration(
-                          color: theme.effectiveBackground.withValues(alpha: 0.65),
-                          borderRadius: BorderRadius.circular(theme.config.cornerRadius - 4),
-                          border: Border.all(
-                            color: player.smartAutoplay
-                                ? accent.withValues(alpha: 0.4)
-                                : Colors.white.withValues(alpha: 0.08),
-                          ),
-                        ),
-                        child: Row(
-                          children: [
-                            Container(
-                              padding: const EdgeInsets.all(8),
-                              decoration: BoxDecoration(
-                                color: player.smartAutoplay
-                                    ? accent.withValues(alpha: 0.18)
-                                    : text.withValues(alpha: 0.08),
-                                shape: BoxShape.circle,
-                              ),
-                              child: Icon(
-                                LucideIcons.sparkles,
-                                color: player.smartAutoplay ? accent : sub,
-                                size: 18,
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    'Radio Infinita',
-                                    style: TextStyle(
-                                      color: text,
-                                      fontWeight: FontWeight.w700,
-                                      fontSize: 13.5,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 2),
-                                  Text(
-                                    player.smartAutoplay
-                                        ? 'Añadiendo música similar automáticamente'
-                                        : 'Se detendrá al acabar la cola',
-                                    style: TextStyle(color: sub, fontSize: 11),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            Switch.adaptive(
-                              value: player.smartAutoplay,
-                              activeTrackColor: accent,
-                              onChanged: (val) {
-                                player.setSmartAutoplay(val);
-                                setModalState(() {});
-                              },
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-
-                    // Queue tracks list
-                    Expanded(
-                      child: ListView.builder(
-                        controller: scrollCtrl,
-                        padding: const EdgeInsets.symmetric(horizontal: 16),
-                        itemCount: player.queue.length,
-                        itemBuilder: (_, i) {
-                          final t = player.queue[i];
-                          final isCurr = i == player.currentIndex;
-                          return ListTile(
-                            onTap: () {
-                              Navigator.pop(ctx);
-                              player.playTrack(t, contextQueue: player.queue);
-                            },
-                            contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                            leading: TrackArtwork(track: t, size: 44, radius: 8, theme: theme),
-                            title: Text(
-                              t.title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: isCurr ? accent : text,
-                                fontWeight: isCurr ? FontWeight.w700 : FontWeight.w500,
-                              ),
-                            ),
-                            subtitle: Text(t.artist, style: TextStyle(color: sub, fontSize: 12)),
-                            trailing: isCurr
-                                ? Icon(LucideIcons.volume2, color: accent, size: 20)
-                                : null,
-                          );
-                        },
-                      ),
-                    ),
-                  ],
-                );
-              },
-            );
-          },
-        );
-      },
-    );
-  }
 }
 
 class _ActionChip extends StatelessWidget {

@@ -10,6 +10,7 @@ import '../core/rust_bridge.dart';
 import '../models/models.dart';
 import '../services/discord_rpc_service.dart';
 import '../services/p2p_sync_service.dart';
+import '../services/supabase_service.dart';
 import '../theme/theme_controller.dart';
 
 class SpohrdzAudioHandler extends BaseAudioHandler with SeekHandler {
@@ -376,7 +377,11 @@ class PlayerController extends ChangeNotifier {
   double _playbackSpeed = 1.0;
   bool _smartAutoplay = true;
   Timer? _sleepTimer;
+  Timer? _sleepTickTimer;
   DateTime? _sleepEndTime;
+  bool _stopAfterCurrentTrack = false;
+  bool _isMuted = false;
+  Timer? _cloudSyncDebounce;
 
   static const Map<String, List<double>> eqPresetsNormalized = {
     'Plano': [0.5, 0.5, 0.5, 0.5, 0.5],
@@ -744,6 +749,13 @@ class PlayerController extends ChangeNotifier {
   double get playbackSpeed => _playbackSpeed;
   bool get smartAutoplay => _smartAutoplay;
   DateTime? get sleepEndTime => _sleepEndTime;
+  bool get stopAfterCurrentTrack => _stopAfterCurrentTrack;
+  bool get isMuted => _isMuted;
+  Duration? get sleepTimerRemaining {
+    if (_sleepEndTime == null) return null;
+    final diff = _sleepEndTime!.difference(DateTime.now());
+    return diff.isNegative ? Duration.zero : diff;
+  }
   AndroidEqualizer get equalizer => audioHandler.equalizer;
 
   Future<void> _loadAudioFxPrefs() async {
@@ -852,18 +864,124 @@ class PlayerController extends ChangeNotifier {
 
   void setSleepTimer(int? minutes) {
     _sleepTimer?.cancel();
+    _sleepTickTimer?.cancel();
+    _stopAfterCurrentTrack = false;
     if (minutes == null || minutes <= 0) {
       _sleepEndTime = null;
       notifyListeners();
       return;
     }
     _sleepEndTime = DateTime.now().add(Duration(minutes: minutes));
-    _sleepTimer = Timer(Duration(minutes: minutes), () {
+    _sleepTickTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (_sleepEndTime != null) notifyListeners();
+    });
+    _sleepTimer = Timer(Duration(minutes: minutes), () async {
       _sleepEndTime = null;
-      audioHandler.pause();
+      _sleepTickTimer?.cancel();
+      try {
+        await audioHandler.player.setVolume(0.35);
+        await Future.delayed(const Duration(milliseconds: 900));
+        await audioHandler.pause();
+        await audioHandler.player.setVolume(_isMuted ? 0.0 : 1.0);
+      } catch (_) {
+        await audioHandler.pause();
+      }
       notifyListeners();
     });
     notifyListeners();
+  }
+
+  void setStopAfterCurrentTrack(bool value) {
+    _sleepTimer?.cancel();
+    _sleepTickTimer?.cancel();
+    _sleepEndTime = null;
+    _stopAfterCurrentTrack = value;
+    notifyListeners();
+  }
+
+  void cancelSleepTimer() {
+    _sleepTimer?.cancel();
+    _sleepTickTimer?.cancel();
+    _sleepEndTime = null;
+    _stopAfterCurrentTrack = false;
+    notifyListeners();
+  }
+
+  Future<void> toggleMute() async {
+    _isMuted = !_isMuted;
+    try {
+      await audioHandler.player.setVolume(_isMuted ? 0.0 : 1.0);
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  void playNext(Track track) {
+    if (_queue.isEmpty || _currentIndex < 0) {
+      playTrack(track);
+      return;
+    }
+    final insertAt = (_currentIndex + 1).clamp(0, _queue.length);
+    _queue.insert(insertAt, track);
+    _statusMessage = '"${track.title}" sonará a continuación';
+    notifyListeners();
+  }
+
+  void reorderQueue(int oldIndex, int newIndex) {
+    if (oldIndex < 0 || oldIndex >= _queue.length) return;
+    if (newIndex < 0 || newIndex >= _queue.length) return;
+    final moved = _queue.removeAt(oldIndex);
+    _queue.insert(newIndex, moved);
+    if (_currentIndex == oldIndex) {
+      _currentIndex = newIndex;
+    } else if (oldIndex < _currentIndex && newIndex >= _currentIndex) {
+      _currentIndex--;
+    } else if (oldIndex > _currentIndex && newIndex <= _currentIndex) {
+      _currentIndex++;
+    }
+    notifyListeners();
+  }
+
+  void removeFromQueue(int index) {
+    if (index < 0 || index >= _queue.length || index == _currentIndex) return;
+    _queue.removeAt(index);
+    if (index < _currentIndex) {
+      _currentIndex--;
+    }
+    notifyListeners();
+  }
+
+  Future<void> playAtIndex(int index) async {
+    if (index < 0 || index >= _queue.length) return;
+    await _recordCurrentProgress();
+    _currentIndex = index;
+    await _loadAndPlayCurrent();
+  }
+
+  Future<void> syncWithCloud() async {
+    if (!SupabaseService.instance.isLoggedIn) return;
+    await SupabaseService.instance.syncLibraryWithCloud(
+      exportLocal: exportLibraryData,
+      importToLocal: importLibraryData,
+    );
+  }
+
+  void scheduleCloudSync() {
+    if (!SupabaseService.instance.isLoggedIn) return;
+    _cloudSyncDebounce?.cancel();
+    _cloudSyncDebounce = Timer(const Duration(seconds: 6), () {
+      unawaited(syncWithCloud());
+    });
+  }
+
+  Future<void> resumeFromCloudSnapshot(CloudPlaybackSnapshot snap) async {
+    await playTrack(
+      snap.track,
+      contextQueue: snap.queue.isNotEmpty ? snap.queue : [snap.track],
+    );
+    if (snap.positionMs > 1500) {
+      await Future.delayed(const Duration(milliseconds: 600));
+      seekTo(Duration(milliseconds: snap.positionMs));
+    }
   }
 
   Future<void> playTrack(Track track, {List<Track>? contextQueue}) async {
@@ -1004,6 +1122,13 @@ class PlayerController extends ChangeNotifier {
       } catch (_) {}
     }
 
+    if (_stopAfterCurrentTrack) {
+      _stopAfterCurrentTrack = false;
+      await audioHandler.pause();
+      notifyListeners();
+      return;
+    }
+
     if (_repeatOne) {
       await audioHandler.seek(Duration.zero);
       await audioHandler.play();
@@ -1108,6 +1233,14 @@ class PlayerController extends ChangeNotifier {
         currentIndex: _currentIndex,
       );
     }
+    if (SupabaseService.instance.isLoggedIn) {
+      unawaited(SupabaseService.instance.pushPlaybackPresence(
+        track: currentTrack,
+        isPlaying: _isPlaying,
+        positionMs: positionNotifier.value.inMilliseconds,
+        queue: _queue,
+      ));
+    }
   }
 
   void _syncDiscordRpc() {
@@ -1146,6 +1279,7 @@ class PlayerController extends ChangeNotifier {
       }
     }
     notifyListeners();
+    scheduleCloudSync();
     return liked;
   }
 
