@@ -21,25 +21,7 @@ class MainActivity : AudioServiceActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        ensureMediaNotificationChannel()
         requestNotificationPermissionIfNeeded()
-    }
-
-    private fun ensureMediaNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channelId = "com.spohrdz.audio.v2"
-            val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            val channel = NotificationChannel(
-                channelId,
-                "Spohrdz Reproductor",
-                NotificationManager.IMPORTANCE_LOW
-            ).apply {
-                description = "Controles multimedia de Spohrdz"
-                setShowBadge(true)
-                lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
-            }
-            notificationManager.createNotificationChannel(channel)
-        }
     }
 
     private fun requestNotificationPermissionIfNeeded() {
