@@ -25,7 +25,9 @@ import 'services/discord_rpc_service.dart';
 import 'services/p2p_sync_service.dart';
 import 'services/supabase_service.dart';
 import 'theme/theme_controller.dart';
+import 'widgets/devices_handoff_sheet.dart';
 import 'widgets/glass_widgets.dart';
+import 'widgets/queue_sheet.dart';
 import 'widgets/sync_pairing_sheet.dart';
 import 'widgets/wrapped_stats_sheet.dart';
 
@@ -1235,17 +1237,54 @@ class _DesktopBottomBar extends StatelessWidget {
             ),
           ),
           SizedBox(
-            width: 260,
+            width: 280,
             child: Row(
               mainAxisAlignment: MainAxisAlignment.end,
               children: [
                 IconButton(
-                  icon: const Icon(LucideIcons.wifi, size: 18),
-                  color: P2pSyncService.instance.isConnected ? const Color(0xFF10B981) : sub,
-                  tooltip: 'Sincronización P2P',
-                  onPressed: () => SyncPairingSheet.show(context, theme, player: player),
+                  tooltip: player.isMuted ? 'Activar sonido' : 'Silenciar (Ctrl+M)',
+                  visualDensity: VisualDensity.compact,
+                  icon: Icon(
+                    player.isMuted || player.volume == 0 ? LucideIcons.volumeX : LucideIcons.volume2,
+                    size: 17,
+                  ),
+                  color: sub,
+                  onPressed: player.toggleMute,
                 ),
-                if (track != null) ...[
+                SizedBox(
+                  width: 82,
+                  child: SliderTheme(
+                    data: SliderThemeData(
+                      activeTrackColor: accent,
+                      inactiveTrackColor: text.withValues(alpha: 0.14),
+                      thumbColor: accent,
+                      thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 5),
+                      trackHeight: 3,
+                      overlayShape: const RoundSliderOverlayShape(overlayRadius: 9),
+                    ),
+                    child: Slider(
+                      value: player.volume,
+                      min: 0.0,
+                      max: 1.0,
+                      onChanged: (v) => player.setVolume(v),
+                    ),
+                  ),
+                ),
+                IconButton(
+                  icon: const Icon(LucideIcons.monitorSmartphone, size: 18),
+                  color: SupabaseService.instance.otherActiveDevice != null
+                      ? const Color(0xFF10B981)
+                      : sub,
+                  tooltip: 'Dispositivos y Handoff',
+                  onPressed: () => DevicesHandoffSheet.show(context, theme, player),
+                ),
+                IconButton(
+                  icon: const Icon(LucideIcons.listMusic, size: 18),
+                  color: sub,
+                  tooltip: 'Cola de reproducción',
+                  onPressed: () => QueueSheet.show(context, theme, player),
+                ),
+                if (track != null)
                   IconButton(
                     icon: const Icon(LucideIcons.maximize2, size: 18),
                     color: sub,
@@ -1262,7 +1301,6 @@ class _DesktopBottomBar extends StatelessWidget {
                       );
                     },
                   ),
-                ],
               ],
             ),
           ),

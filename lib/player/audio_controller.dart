@@ -381,6 +381,7 @@ class PlayerController extends ChangeNotifier {
   DateTime? _sleepEndTime;
   bool _stopAfterCurrentTrack = false;
   bool _isMuted = false;
+  double _volume = 1.0;
   Timer? _cloudSyncDebounce;
 
   static const Map<String, List<double>> eqPresetsNormalized = {
@@ -429,6 +430,60 @@ class PlayerController extends ChangeNotifier {
     };
 
     _setupP2pListeners();
+    _setupCloudDeviceHeartbeat();
+  }
+
+  void _setupCloudDeviceHeartbeat() {
+    SupabaseService.instance.startDeviceHeartbeat(
+      getState: () => {
+        'isPlaying': _isPlaying,
+        'currentTrack': currentTrack?.toJson(),
+        'positionMs': positionNotifier.value.inMilliseconds,
+        'volume': _isMuted ? 0.0 : _volume,
+        'queue': _queue.take(25).map((t) => t.toJson()).toList(),
+      },
+      onCommand: _handleCloudCommand,
+    );
+  }
+
+  Future<void> _handleCloudCommand(Map<String, dynamic> cmd) async {
+    final type = cmd['type']?.toString() ?? '';
+    try {
+      if (type == 'handoff_play') {
+        final rawTrack = cmd['track'] as Map<String, dynamic>?;
+        if (rawTrack == null) return;
+        final track = Track.fromJson(rawTrack);
+        final rawQueue = cmd['queue'] as List<dynamic>? ?? [];
+        final q = rawQueue
+            .whereType<Map<String, dynamic>>()
+            .map(Track.fromJson)
+            .toList();
+        final posMs = (cmd['positionMs'] as num?)?.toInt() ?? 0;
+        await playTrack(track, contextQueue: q.isNotEmpty ? q : [track]);
+        if (posMs > 1200) {
+          await Future.delayed(const Duration(milliseconds: 500));
+          seekTo(Duration(milliseconds: posMs));
+        }
+        _statusMessage = 'Reproducción recibida desde tu otro dispositivo';
+        notifyListeners();
+      } else if (type == 'pause') {
+        if (_isPlaying) await audioHandler.pause();
+      } else if (type == 'play') {
+        if (!_isPlaying) await audioHandler.play();
+      } else if (type == 'next') {
+        await next();
+      } else if (type == 'prev') {
+        await previous();
+      } else if (type == 'seek') {
+        final posMs = (cmd['positionMs'] as num?)?.toInt() ?? 0;
+        seekTo(Duration(milliseconds: posMs));
+      } else if (type == 'volume') {
+        final vol = (cmd['volume'] as num?)?.toDouble() ?? 1.0;
+        await setVolume(vol);
+      }
+    } catch (e) {
+      debugPrint('[Cloud Handoff] Error handling command $type: $e');
+    }
   }
 
   void _setupP2pListeners() {
@@ -751,6 +806,7 @@ class PlayerController extends ChangeNotifier {
   DateTime? get sleepEndTime => _sleepEndTime;
   bool get stopAfterCurrentTrack => _stopAfterCurrentTrack;
   bool get isMuted => _isMuted;
+  double get volume => _isMuted ? 0.0 : _volume;
   Duration? get sleepTimerRemaining {
     if (_sleepEndTime == null) return null;
     final diff = _sleepEndTime!.difference(DateTime.now());
@@ -910,8 +966,52 @@ class PlayerController extends ChangeNotifier {
   Future<void> toggleMute() async {
     _isMuted = !_isMuted;
     try {
-      await audioHandler.player.setVolume(_isMuted ? 0.0 : 1.0);
+      await audioHandler.player.setVolume(_isMuted ? 0.0 : _volume);
     } catch (_) {}
+    notifyListeners();
+  }
+
+  Future<void> setVolume(double v) async {
+    _volume = v.clamp(0.0, 1.0);
+    _isMuted = _volume <= 0.001;
+    try {
+      await audioHandler.player.setVolume(_volume);
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  Future<void> transferPlaybackToDevice(CloudDevice target) async {
+    final track = currentTrack;
+    if (track == null) return;
+    final posMs = positionNotifier.value.inMilliseconds;
+    final queueJson = _queue.take(25).map((t) => t.toJson()).toList();
+    if (_isPlaying) {
+      await audioHandler.pause();
+    }
+    await SupabaseService.instance.sendDeviceCommand(target.id, {
+      'type': 'handoff_play',
+      'track': track.toJson(),
+      'positionMs': posMs,
+      'queue': queueJson,
+      'isPlaying': true,
+    });
+    _statusMessage = 'Reproducción enviada a ${target.deviceName}';
+    notifyListeners();
+  }
+
+  Future<void> pullPlaybackFromDevice(CloudDevice source) async {
+    final track = source.currentTrack;
+    if (track == null) return;
+    await SupabaseService.instance.sendDeviceCommand(source.id, {'type': 'pause'});
+    await playTrack(
+      track,
+      contextQueue: source.queue.isNotEmpty ? source.queue : [track],
+    );
+    if (source.positionMs > 1200) {
+      await Future.delayed(const Duration(milliseconds: 500));
+      seekTo(Duration(milliseconds: source.positionMs));
+    }
+    _statusMessage = 'Continuando desde ${source.deviceName}';
     notifyListeners();
   }
 

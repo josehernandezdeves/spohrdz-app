@@ -1,8 +1,11 @@
-﻿import 'dart:io';
+﻿import 'dart:async';
+import 'dart:io';
+import 'dart:math' as math;
 import 'dart:ui';
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../core/rust_bridge.dart';
@@ -11,6 +14,7 @@ import '../player/audio_controller.dart';
 import '../services/lyrics_service.dart';
 import '../theme/theme_controller.dart';
 import '../widgets/audio_fx_sheet.dart';
+import '../widgets/devices_handoff_sheet.dart';
 import '../widgets/glass_widgets.dart';
 import '../widgets/queue_sheet.dart';
 import '../widgets/sleep_timer_sheet.dart';
@@ -40,6 +44,34 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
   final ScrollController _lyricsScrollController = ScrollController();
   final ValueNotifier<int> _activeLyricIndexNotifier = ValueNotifier<int>(-1);
 
+  // Desktop Fullscreen & Cinema Mode state
+  int _desktopRightTab = 0; // 0 = Lyrics, 1 = Up Next Queue
+  bool _cinemaMode = false;
+  bool _controlsDimmed = false;
+  Timer? _cinemaIdleTimer;
+
+  void _resetCinemaIdleTimer() {
+    _cinemaIdleTimer?.cancel();
+    if (_controlsDimmed && mounted) {
+      setState(() => _controlsDimmed = false);
+    }
+    if (_cinemaMode) {
+      _cinemaIdleTimer = Timer(const Duration(seconds: 4), () {
+        if (mounted && _cinemaMode) {
+          setState(() => _controlsDimmed = true);
+        }
+      });
+    }
+  }
+
+  void _toggleCinemaMode() {
+    setState(() {
+      _cinemaMode = !_cinemaMode;
+      _controlsDimmed = _cinemaMode;
+    });
+    _cinemaIdleTimer?.cancel();
+  }
+
   String _fmt(Duration d) {
     final m = d.inMinutes;
     final s = d.inSeconds % 60;
@@ -60,6 +92,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
 
   @override
   void dispose() {
+    _cinemaIdleTimer?.cancel();
     _lyricsScrollController.dispose();
     _activeLyricIndexNotifier.dispose();
     super.dispose();
@@ -180,7 +213,10 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                 ),
               ),
 
-              SafeArea(
+              if (MediaQuery.of(context).size.width >= 750)
+                _buildDesktopFullscreen(context, track, text, sub, accent, surface)
+              else
+                SafeArea(
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 10),
                   child: Column(
@@ -484,6 +520,12 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                               onTap: () => QueueSheet.show(context, widget.theme, widget.player),
                             ),
                             _ActionChip(
+                              icon: LucideIcons.monitorSmartphone,
+                              label: 'Equipos',
+                              color: text,
+                              onTap: () => DevicesHandoffSheet.show(context, widget.theme, widget.player),
+                            ),
+                            _ActionChip(
                               icon: LucideIcons.moon,
                               label: 'Timer',
                               color: (widget.player.sleepTimerRemaining != null ||
@@ -504,6 +546,607 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
           ),
         );
       },
+    );
+  }
+
+  Widget _buildDesktopFullscreen(
+    BuildContext context,
+    Track track,
+    Color text,
+    Color sub,
+    Color accent,
+    Color surface,
+  ) {
+    final mediaSize = MediaQuery.of(context).size;
+    final coverSize = math.min(mediaSize.height * 0.40, mediaSize.width * 0.27).clamp(200.0, 360.0);
+    final queue = widget.player.queue;
+    final currIdx = widget.player.currentIndex;
+    final Track? nextTrack =
+        (currIdx >= 0 && currIdx + 1 < queue.length) ? queue[currIdx + 1] : null;
+    final chromeOpacity = _controlsDimmed ? 0.0 : 1.0;
+
+    return CallbackShortcuts(
+      bindings: <ShortcutActivator, VoidCallback>{
+        const SingleActivator(LogicalKeyboardKey.escape): () => Navigator.pop(context),
+        const SingleActivator(LogicalKeyboardKey.space): () => widget.player.togglePlayPause(),
+        const SingleActivator(LogicalKeyboardKey.arrowRight, control: true): () => widget.player.next(),
+        const SingleActivator(LogicalKeyboardKey.arrowLeft, control: true): () => widget.player.previous(),
+      },
+      child: Focus(
+        autofocus: true,
+        child: MouseRegion(
+          onHover: (_) => _resetCinemaIdleTimer(),
+          child: SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 36, vertical: 20),
+              child: Column(
+                children: [
+                  // Top Bar
+                  AnimatedOpacity(
+                    duration: const Duration(milliseconds: 300),
+                    opacity: chromeOpacity,
+                    child: IgnorePointer(
+                      ignoring: _controlsDimmed,
+                      child: Row(
+                        children: [
+                          IconButton(
+                            tooltip: 'Salir de pantalla completa (Esc)',
+                            onPressed: () => Navigator.pop(context),
+                            icon: Icon(LucideIcons.chevronDown, color: text, size: 24),
+                          ),
+                          const SizedBox(width: 8),
+                          Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                track.isDownloaded ? 'REPRODUCIENDO OFFLINE' : 'REPRODUCIENDO AHORA',
+                                style: TextStyle(
+                                  color: sub,
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: 1.5,
+                                ),
+                              ),
+                              Text(
+                                track.primaryGenre,
+                                style: TextStyle(color: accent, fontSize: 12, fontWeight: FontWeight.w600),
+                              ),
+                            ],
+                          ),
+                          const Spacer(),
+                          OutlinedButton.icon(
+                            onPressed: _toggleCinemaMode,
+                            icon: Icon(
+                              _cinemaMode ? LucideIcons.eye : LucideIcons.tv,
+                              size: 15,
+                              color: _cinemaMode ? accent : text,
+                            ),
+                            label: Text(
+                              _cinemaMode ? 'Salir Modo Cine' : 'Modo Cine',
+                              style: TextStyle(
+                                color: _cinemaMode ? accent : text,
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            style: OutlinedButton.styleFrom(
+                              side: BorderSide(
+                                color: _cinemaMode ? accent : text.withValues(alpha: 0.2),
+                              ),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          IconButton(
+                            tooltip: 'Dispositivos y Handoff',
+                            onPressed: () => DevicesHandoffSheet.show(context, widget.theme, widget.player),
+                            icon: Icon(LucideIcons.monitorSmartphone, color: text, size: 20),
+                          ),
+                          IconButton(
+                            tooltip: 'Opciones',
+                            onPressed: () => widget.onOpenTrackMenu(track),
+                            icon: Icon(LucideIcons.ellipsis, color: text, size: 22),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+
+                  // Main Split View
+                  Expanded(
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        // LEFT COLUMN: Cover + Info + Controls
+                        Expanded(
+                          flex: 5,
+                          child: Center(
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 440),
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Container(
+                                    width: coverSize,
+                                    height: coverSize,
+                                    decoration: BoxDecoration(
+                                      borderRadius: BorderRadius.circular(20),
+                                      boxShadow: [
+                                        BoxShadow(
+                                          color: Colors.black.withValues(alpha: 0.48),
+                                          blurRadius: 36,
+                                          offset: const Offset(0, 18),
+                                        ),
+                                      ],
+                                    ),
+                                    child: ClipRRect(
+                                      borderRadius: BorderRadius.circular(20),
+                                      child: TrackArtwork(
+                                        track: track,
+                                        size: coverSize,
+                                        radius: 20,
+                                        theme: widget.theme,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(height: 22),
+
+                                  // Title + Artist + Like
+                                  Row(
+                                    children: [
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              track.title,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                color: text,
+                                                fontSize: 24,
+                                                fontWeight: FontWeight.w800,
+                                                letterSpacing: -0.4,
+                                              ),
+                                            ),
+                                            const SizedBox(height: 4),
+                                            GestureDetector(
+                                              onTap: () async {
+                                                ArtistCard card = ArtistCard(
+                                                  id: 0,
+                                                  name: track.artist,
+                                                  pictureUrl: track.coverUrl,
+                                                );
+                                                try {
+                                                  final found = await RustEngine.instance
+                                                      .searchArtists(track.artist, limit: 1);
+                                                  if (found.isNotEmpty) card = found.first;
+                                                } catch (_) {}
+                                                if (!context.mounted) return;
+                                                Navigator.push(
+                                                  context,
+                                                  MaterialPageRoute(
+                                                    builder: (_) => ArtistProfileScreen(
+                                                      artist: card,
+                                                      theme: widget.theme,
+                                                      player: widget.player,
+                                                      onOpenTrackMenu: widget.onOpenTrackMenu,
+                                                    ),
+                                                  ),
+                                                );
+                                              },
+                                              child: Text(
+                                                track.artist,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: TextStyle(
+                                                  color: sub,
+                                                  fontSize: 15,
+                                                  fontWeight: FontWeight.w500,
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                      IconButton(
+                                        onPressed: () => widget.player.toggleLike(track),
+                                        icon: Icon(
+                                          LucideIcons.heart,
+                                          color: track.isLiked ? accent : text,
+                                          size: 24,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 12),
+
+                                  // Seek Bar
+                                  ValueListenableBuilder<Duration>(
+                                    valueListenable: widget.player.positionNotifier,
+                                    builder: (context, pos, _) {
+                                      if (_lyrics != null && _lyrics!.isSynced) {
+                                        _updateActiveLyric(pos, _lyrics!.lines);
+                                      }
+                                      return ValueListenableBuilder<Duration>(
+                                        valueListenable: widget.player.durationNotifier,
+                                        builder: (context, dur, _) {
+                                          final maxMs = dur.inMilliseconds > 0
+                                              ? dur.inMilliseconds.toDouble()
+                                              : math.max(1.0, track.durationSec * 1000.0);
+                                          final valMs = pos.inMilliseconds.toDouble().clamp(0.0, maxMs);
+                                          return Column(
+                                            children: [
+                                              SliderTheme(
+                                                data: SliderTheme.of(context).copyWith(
+                                                  trackHeight: 4,
+                                                  thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
+                                                  overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
+                                                ),
+                                                child: Slider(
+                                                  value: valMs,
+                                                  max: maxMs,
+                                                  activeColor: accent,
+                                                  inactiveColor: text.withValues(alpha: 0.16),
+                                                  onChanged: (v) =>
+                                                      widget.player.seekTo(Duration(milliseconds: v.round())),
+                                                ),
+                                              ),
+                                              Padding(
+                                                padding: const EdgeInsets.symmetric(horizontal: 6),
+                                                child: Row(
+                                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                                  children: [
+                                                    Text(_fmt(pos), style: TextStyle(color: sub, fontSize: 11.5)),
+                                                    Text(
+                                                      _fmt(dur.inMilliseconds > 0
+                                                          ? dur
+                                                          : Duration(seconds: track.durationSec)),
+                                                      style: TextStyle(color: sub, fontSize: 11.5),
+                                                    ),
+                                                  ],
+                                                ),
+                                              ),
+                                            ],
+                                          );
+                                        },
+                                      );
+                                    },
+                                  ),
+                                  const SizedBox(height: 8),
+
+                                  // Transport Controls
+                                  AnimatedOpacity(
+                                    duration: const Duration(milliseconds: 300),
+                                    opacity: chromeOpacity,
+                                    child: IgnorePointer(
+                                      ignoring: _controlsDimmed,
+                                      child: Column(
+                                        children: [
+                                          Row(
+                                            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                                            children: [
+                                              IconButton(
+                                                onPressed: widget.player.toggleShuffle,
+                                                icon: Icon(
+                                                  LucideIcons.shuffle,
+                                                  color: widget.player.shuffle ? accent : sub,
+                                                  size: 20,
+                                                ),
+                                              ),
+                                              IconButton(
+                                                onPressed: widget.player.previous,
+                                                icon: Icon(LucideIcons.skipBack, color: text, size: 28),
+                                              ),
+                                              GestureDetector(
+                                                onTap: widget.player.togglePlayPause,
+                                                child: Container(
+                                                  width: 58,
+                                                  height: 58,
+                                                  decoration: BoxDecoration(
+                                                    color: accent,
+                                                    shape: BoxShape.circle,
+                                                    boxShadow: [
+                                                      BoxShadow(
+                                                        color: accent.withValues(alpha: 0.35),
+                                                        blurRadius: 18,
+                                                      ),
+                                                    ],
+                                                  ),
+                                                  child: widget.player.isLoadingTrack
+                                                      ? const Padding(
+                                                          padding: EdgeInsets.all(16),
+                                                          child: CircularProgressIndicator(
+                                                            strokeWidth: 2.5,
+                                                            color: Colors.black,
+                                                          ),
+                                                        )
+                                                      : Icon(
+                                                          widget.player.isPlaying
+                                                              ? LucideIcons.pause
+                                                              : LucideIcons.play,
+                                                          color: Colors.black,
+                                                          size: 26,
+                                                        ),
+                                                ),
+                                              ),
+                                              IconButton(
+                                                onPressed: () => widget.player.next(),
+                                                icon: Icon(LucideIcons.skipForward, color: text, size: 28),
+                                              ),
+                                              IconButton(
+                                                onPressed: widget.player.toggleRepeatOne,
+                                                icon: Icon(
+                                                  widget.player.repeatOne
+                                                      ? LucideIcons.repeat1
+                                                      : LucideIcons.repeat,
+                                                  color: widget.player.repeatOne ? accent : sub,
+                                                  size: 20,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                          const SizedBox(height: 10),
+                                          // Volume + Extra Actions Row
+                                          Row(
+                                            children: [
+                                              IconButton(
+                                                tooltip: widget.player.isMuted ? 'Activar sonido' : 'Silenciar',
+                                                onPressed: widget.player.toggleMute,
+                                                icon: Icon(
+                                                  widget.player.isMuted || widget.player.volume == 0
+                                                      ? LucideIcons.volumeX
+                                                      : LucideIcons.volume2,
+                                                  color: sub,
+                                                  size: 18,
+                                                ),
+                                              ),
+                                              Expanded(
+                                                child: SliderTheme(
+                                                  data: SliderTheme.of(context).copyWith(
+                                                    trackHeight: 3,
+                                                    thumbShape:
+                                                        const RoundSliderThumbShape(enabledThumbRadius: 5),
+                                                  ),
+                                                  child: Slider(
+                                                    value: widget.player.volume,
+                                                    activeColor: accent,
+                                                    inactiveColor: text.withValues(alpha: 0.15),
+                                                    onChanged: (v) => widget.player.setVolume(v),
+                                                  ),
+                                                ),
+                                              ),
+                                              IconButton(
+                                                tooltip: 'Audio FX',
+                                                onPressed: () =>
+                                                    AudioFxSheet.show(context, widget.theme, widget.player),
+                                                icon: Icon(LucideIcons.slidersVertical, color: sub, size: 18),
+                                              ),
+                                              IconButton(
+                                                tooltip: 'Temporizador',
+                                                onPressed: () =>
+                                                    SleepTimerSheet.show(context, widget.theme, widget.player),
+                                                icon: Icon(
+                                                  LucideIcons.moon,
+                                                  color: (widget.player.sleepTimerRemaining != null ||
+                                                          widget.player.stopAfterCurrentTrack)
+                                                      ? accent
+                                                      : sub,
+                                                  size: 18,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+
+                        const SizedBox(width: 36),
+
+                        // RIGHT COLUMN: Live Lyrics / Up Next Queue + Next Track Preview
+                        Expanded(
+                          flex: 6,
+                          child: Container(
+                            decoration: BoxDecoration(
+                              color: surface.withValues(alpha: 0.45),
+                              borderRadius: BorderRadius.circular(24),
+                              border: Border.all(color: Colors.white.withValues(alpha: 0.1)),
+                            ),
+                            child: Column(
+                              children: [
+                                // Tab Header
+                                Padding(
+                                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
+                                  child: Row(
+                                    children: [
+                                      _desktopTabPill(
+                                        label: _lyrics?.isSynced == true ? 'Letra en vivo' : 'Letra',
+                                        icon: LucideIcons.mic,
+                                        active: _desktopRightTab == 0,
+                                        accent: accent,
+                                        text: text,
+                                        sub: sub,
+                                        onTap: () => setState(() => _desktopRightTab = 0),
+                                      ),
+                                      const SizedBox(width: 10),
+                                      _desktopTabPill(
+                                        label: 'A continuación (${queue.length})',
+                                        icon: LucideIcons.listMusic,
+                                        active: _desktopRightTab == 1,
+                                        accent: accent,
+                                        text: text,
+                                        sub: sub,
+                                        onTap: () => setState(() => _desktopRightTab = 1),
+                                      ),
+                                      const Spacer(),
+                                      if (_desktopRightTab == 1)
+                                        TextButton.icon(
+                                          onPressed: () =>
+                                              QueueSheet.show(context, widget.theme, widget.player),
+                                          icon: Icon(LucideIcons.gripVertical, size: 15, color: accent),
+                                          label: Text('Editar cola', style: TextStyle(color: accent, fontSize: 12)),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                                const Divider(height: 1, color: Colors.white10),
+
+                                // Content
+                                Expanded(
+                                  child: _desktopRightTab == 0
+                                      ? _buildLyricsContent(track, text, sub, accent)
+                                      : ListView.builder(
+                                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                                          itemCount: queue.length,
+                                          itemBuilder: (context, i) {
+                                            final qt = queue[i];
+                                            final isCurr = i == currIdx;
+                                            return ListTile(
+                                              shape: RoundedRectangleBorder(
+                                                borderRadius: BorderRadius.circular(12),
+                                              ),
+                                              tileColor:
+                                                  isCurr ? accent.withValues(alpha: 0.15) : Colors.transparent,
+                                              onTap: () => widget.player.playAtIndex(i),
+                                              leading: TrackArtwork(
+                                                track: qt,
+                                                size: 42,
+                                                radius: 8,
+                                                theme: widget.theme,
+                                              ),
+                                              title: Text(
+                                                qt.title,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: TextStyle(
+                                                  color: isCurr ? accent : text,
+                                                  fontWeight: isCurr ? FontWeight.w700 : FontWeight.w500,
+                                                  fontSize: 14,
+                                                ),
+                                              ),
+                                              subtitle: Text(
+                                                qt.artist,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: TextStyle(color: sub, fontSize: 12),
+                                              ),
+                                              trailing: isCurr
+                                                  ? Icon(LucideIcons.volume2, color: accent, size: 18)
+                                                  : null,
+                                            );
+                                          },
+                                        ),
+                                ),
+
+                                // Next Track Preview Footer
+                                if (nextTrack != null) ...[
+                                  const Divider(height: 1, color: Colors.white10),
+                                  InkWell(
+                                    onTap: () => widget.player.next(),
+                                    borderRadius: const BorderRadius.vertical(bottom: Radius.circular(24)),
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                                      child: Row(
+                                        children: [
+                                          TrackArtwork(
+                                            track: nextTrack,
+                                            size: 40,
+                                            radius: 8,
+                                            theme: widget.theme,
+                                          ),
+                                          const SizedBox(width: 12),
+                                          Expanded(
+                                            child: Column(
+                                              crossAxisAlignment: CrossAxisAlignment.start,
+                                              children: [
+                                                Text(
+                                                  'SIGUIENTE CANCIÓN',
+                                                  style: TextStyle(
+                                                    color: accent,
+                                                    fontSize: 10,
+                                                    fontWeight: FontWeight.w800,
+                                                    letterSpacing: 1.2,
+                                                  ),
+                                                ),
+                                                Text(
+                                                  '${nextTrack.title} · ${nextTrack.artist}',
+                                                  maxLines: 1,
+                                                  overflow: TextOverflow.ellipsis,
+                                                  style: TextStyle(
+                                                    color: text,
+                                                    fontSize: 13.5,
+                                                    fontWeight: FontWeight.w600,
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                          Icon(LucideIcons.skipForward, color: sub, size: 18),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _desktopTabPill({
+    required String label,
+    required IconData icon,
+    required bool active,
+    required Color accent,
+    required Color text,
+    required Color sub,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(10),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        decoration: BoxDecoration(
+          color: active ? accent.withValues(alpha: 0.2) : Colors.transparent,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: active ? accent.withValues(alpha: 0.5) : Colors.white.withValues(alpha: 0.08),
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 15, color: active ? accent : sub),
+            const SizedBox(width: 7),
+            Text(
+              label,
+              style: TextStyle(
+                color: active ? text : sub,
+                fontSize: 13,
+                fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 

@@ -105,6 +105,64 @@ class CloudPlaybackSnapshot {
   });
 }
 
+class CloudDevice {
+  final String id;
+  final String deviceName;
+  final String platform;
+  final bool isPlaying;
+  final Track? currentTrack;
+  final int positionMs;
+  final double volume;
+  final List<Track> queue;
+  final DateTime lastSeenAt;
+
+  const CloudDevice({
+    required this.id,
+    required this.deviceName,
+    required this.platform,
+    required this.isPlaying,
+    this.currentTrack,
+    this.positionMs = 0,
+    this.volume = 1.0,
+    this.queue = const [],
+    required this.lastSeenAt,
+  });
+
+  bool get isOnline =>
+      DateTime.now().toUtc().difference(lastSeenAt.toUtc()).inSeconds < 45;
+
+  factory CloudDevice.fromJson(Map<String, dynamic> j) {
+    Track? track;
+    if (j['current_track_json'] is Map<String, dynamic>) {
+      try {
+        track = Track.fromJson(j['current_track_json'] as Map<String, dynamic>);
+      } catch (_) {}
+    }
+    final queue = <Track>[];
+    if (j['queue_json'] is List) {
+      for (final item in (j['queue_json'] as List)) {
+        if (item is Map<String, dynamic>) {
+          try {
+            queue.add(Track.fromJson(item));
+          } catch (_) {}
+        }
+      }
+    }
+    return CloudDevice(
+      id: j['id']?.toString() ?? '',
+      deviceName: j['device_name']?.toString() ?? 'Dispositivo',
+      platform: j['platform']?.toString() ?? 'unknown',
+      isPlaying: j['is_playing'] == true,
+      currentTrack: track,
+      positionMs: (j['position_ms'] as num?)?.toInt() ?? 0,
+      volume: (j['volume'] as num?)?.toDouble() ?? 1.0,
+      queue: queue,
+      lastSeenAt: DateTime.tryParse(j['last_seen_at']?.toString() ?? '') ??
+          DateTime.fromMillisecondsSinceEpoch(0),
+    );
+  }
+}
+
 class SupabaseService extends ChangeNotifier {
   SupabaseService._();
   static final SupabaseService instance = SupabaseService._();
@@ -114,12 +172,14 @@ class SupabaseService extends ChangeNotifier {
   static const _kUserId = 'spohrdz_sb_user_id';
   static const _kUserEmail = 'spohrdz_sb_user_email';
   static const _kCachedProfile = 'spohrdz_sb_cached_profile';
+  static const _kDeviceId = 'spohrdz_device_id';
 
   String? _accessToken;
   String? _refreshToken;
   String? _userId;
   String? _userEmail;
   UserProfile? _profile;
+  String _deviceId = '';
 
   bool _isSyncing = false;
   DateTime? _lastCloudSyncAt;
@@ -127,11 +187,17 @@ class SupabaseService extends ChangeNotifier {
   List<FriendshipItem> _friends = [];
   List<FriendshipItem> _incomingRequests = [];
   List<FriendshipItem> _outgoingRequests = [];
+  List<CloudDevice> _devices = [];
+  Timer? _heartbeatTimer;
+  bool _heartbeatBusy = false;
+  Map<String, dynamic> Function()? _stateProvider;
+  Future<void> Function(Map<String, dynamic> cmd)? _commandHandler;
 
   bool get isLoggedIn => _userId != null && _accessToken != null;
   String? get userId => _userId;
   String? get userEmail => _userEmail;
   UserProfile? get profile => _profile;
+  String get deviceId => _deviceId;
   bool get isSyncing => _isSyncing;
   DateTime? get lastCloudSyncAt => _lastCloudSyncAt;
 
@@ -139,17 +205,37 @@ class SupabaseService extends ChangeNotifier {
   List<FriendshipItem> get incomingRequests => _incomingRequests;
   List<FriendshipItem> get outgoingRequests => _outgoingRequests;
   int get pendingRequestCount => _incomingRequests.length;
+  List<CloudDevice> get devices => _devices;
+  List<CloudDevice> get otherDevices =>
+      _devices.where((d) => d.id != _deviceId).toList();
+  CloudDevice? get otherActiveDevice {
+    for (final d in otherDevices) {
+      if (d.isOnline && d.currentTrack != null) return d;
+    }
+    return null;
+  }
 
   String get localDeviceName {
-    try {
-      final host = Platform.localHostname;
-      if (host.isNotEmpty) return host;
-    } catch (_) {}
-    return Platform.isWindows ? 'PC Windows' : 'Teléfono Android';
+    if (Platform.isWindows) {
+      try {
+        final host = Platform.localHostname;
+        if (host.isNotEmpty) return '$host (PC)';
+      } catch (_) {}
+      return 'PC Windows';
+    }
+    return 'Teléfono Android';
   }
 
   Future<void> init() async {
     final prefs = await SharedPreferences.getInstance();
+    var devId = prefs.getString(_kDeviceId);
+    if (devId == null || devId.isEmpty) {
+      final prefix = Platform.isWindows ? 'win' : 'and';
+      devId = '${prefix}_${DateTime.now().millisecondsSinceEpoch}_${identityHashCode(this)}';
+      await prefs.setString(_kDeviceId, devId);
+    }
+    _deviceId = devId;
+
     _accessToken = prefs.getString(_kAccessToken);
     _refreshToken = prefs.getString(_kRefreshToken);
     _userId = prefs.getString(_kUserId);
@@ -818,5 +904,120 @@ class SupabaseService extends ChangeNotifier {
       '/rest/v1/friendships?id=eq.$friendshipId',
     );
     await refreshFriendships();
+  }
+
+  // -------------------------------------------------------------
+  // MULTI-DEVICE HANDOFF & CLOUD REMOTE CONTROL
+  // -------------------------------------------------------------
+  void startDeviceHeartbeat({
+    required Map<String, dynamic> Function() getState,
+    required Future<void> Function(Map<String, dynamic> cmd) onCommand,
+  }) {
+    _stateProvider = getState;
+    _commandHandler = onCommand;
+    _heartbeatTimer?.cancel();
+    _heartbeatTimer = Timer.periodic(const Duration(seconds: 3), (_) {
+      unawaited(_runHeartbeatTick());
+    });
+    unawaited(_runHeartbeatTick());
+  }
+
+  void stopDeviceHeartbeat() {
+    _heartbeatTimer?.cancel();
+    _heartbeatTimer = null;
+  }
+
+  Future<void> _runHeartbeatTick() async {
+    if (!isLoggedIn || _heartbeatBusy || _deviceId.isEmpty) return;
+    _heartbeatBusy = true;
+    try {
+      final st = _stateProvider?.call() ?? const <String, dynamic>{};
+      final nowIso = DateTime.now().toUtc().toIso8601String();
+
+      // 1. Upsert my device presence (do not overwrite pending_command!)
+      await _httpRequest(
+        'POST',
+        '/rest/v1/user_devices',
+        body: {
+          'id': _deviceId,
+          'user_id': _userId,
+          'device_name': localDeviceName,
+          'platform': Platform.operatingSystem,
+          'is_playing': st['isPlaying'] == true,
+          'current_track_json': st['currentTrack'],
+          'position_ms': st['positionMs'] ?? 0,
+          'volume': st['volume'] ?? 1.0,
+          'queue_json': st['queue'] ?? [],
+          'last_seen_at': nowIso,
+        },
+        extraHeaders: {'Prefer': 'resolution=merge-duplicates'},
+      );
+
+      // 2. Fetch all my devices + check if I have a pending_command
+      final res = await _httpRequest(
+        'GET',
+        '/rest/v1/user_devices?user_id=eq.$_userId&select=*',
+      );
+      final rows = res['data'] as List<dynamic>? ?? [];
+      final parsed = <CloudDevice>[];
+      Map<String, dynamic>? myPendingCmd;
+
+      for (final r in rows) {
+        if (r is! Map<String, dynamic>) continue;
+        parsed.add(CloudDevice.fromJson(r));
+        if (r['id']?.toString() == _deviceId && r['pending_command'] is Map<String, dynamic>) {
+          myPendingCmd = r['pending_command'] as Map<String, dynamic>;
+        }
+      }
+
+      parsed.sort((a, b) => b.lastSeenAt.compareTo(a.lastSeenAt));
+      _devices = parsed;
+      notifyListeners();
+
+      if (myPendingCmd != null) {
+        // Clear pending_command immediately so it never runs twice
+        await _httpRequest(
+          'PATCH',
+          '/rest/v1/user_devices?id=eq.$_deviceId',
+          body: {'pending_command': null},
+        );
+        await _commandHandler?.call(myPendingCmd);
+      }
+    } catch (e) {
+      debugPrint('[Supabase] Heartbeat skipped: $e');
+    } finally {
+      _heartbeatBusy = false;
+    }
+  }
+
+  Future<void> refreshDevices() async {
+    if (!isLoggedIn) return;
+    try {
+      final res = await _httpRequest(
+        'GET',
+        '/rest/v1/user_devices?user_id=eq.$_userId&select=*',
+      );
+      final rows = res['data'] as List<dynamic>? ?? [];
+      _devices = rows
+          .whereType<Map<String, dynamic>>()
+          .map(CloudDevice.fromJson)
+          .toList()
+        ..sort((a, b) => b.lastSeenAt.compareTo(a.lastSeenAt));
+      notifyListeners();
+    } catch (e) {
+      debugPrint('[Supabase] refreshDevices error: $e');
+    }
+  }
+
+  Future<void> sendDeviceCommand(String targetDeviceId, Map<String, dynamic> command) async {
+    if (!isLoggedIn) throw Exception('Inicia sesión primero.');
+    final payload = Map<String, dynamic>.from(command);
+    payload['sentAt'] = DateTime.now().millisecondsSinceEpoch;
+    payload['fromDeviceId'] = _deviceId;
+    await _httpRequest(
+      'PATCH',
+      '/rest/v1/user_devices?id=eq.$targetDeviceId',
+      body: {'pending_command': payload},
+    );
   }
 }

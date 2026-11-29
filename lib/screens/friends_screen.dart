@@ -8,6 +8,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../player/audio_controller.dart';
 import '../services/supabase_service.dart';
 import '../theme/theme_controller.dart';
+import '../widgets/devices_handoff_sheet.dart';
 import '../widgets/glass_widgets.dart';
 import '../widgets/wrapped_stats_sheet.dart';
 
@@ -31,7 +32,6 @@ class _FriendsProfileScreenState extends State<FriendsProfileScreen> {
   final _searchCtrl = TextEditingController();
   List<UserProfile> _searchResults = [];
   bool _searching = false;
-  bool _loadingHandoff = false;
   CloudPlaybackSnapshot? _cloudSnapshot;
 
   @override
@@ -56,12 +56,10 @@ class _FriendsProfileScreenState extends State<FriendsProfileScreen> {
   }
 
   Future<void> _loadCloudSnapshot() async {
-    setState(() => _loadingHandoff = true);
     final snap = await SupabaseService.instance.fetchCloudPlaybackSnapshot();
     if (mounted) {
       setState(() {
         _cloudSnapshot = snap;
-        _loadingHandoff = false;
       });
     }
   }
@@ -328,50 +326,84 @@ class _FriendsProfileScreenState extends State<FriendsProfileScreen> {
                   children: [
                     _buildAvatar(
                       avatarUrl: profile?.avatarUrl ?? '',
-                      radius: 28,
+                      radius: 26,
                       accent: accent,
                       text: text,
                     ),
-                    const SizedBox(width: 14),
+                    const SizedBox(width: 12),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
                             profile?.displayName ?? 'Usuario Spohrdz',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                             style: TextStyle(
                               color: text,
-                              fontSize: 17,
+                              fontSize: 16.5,
                               fontWeight: FontWeight.w700,
                             ),
                           ),
+                          const SizedBox(height: 2),
                           Text(
                             '@${profile?.username ?? 'usuario'}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                             style: TextStyle(color: accent, fontSize: 13, fontWeight: FontWeight.w600),
                           ),
                         ],
                       ),
                     ),
-                    IconButton(
-                      tooltip: 'Tu Wrapped y Backup',
-                      icon: Icon(LucideIcons.barChart3, color: accent, size: 18),
-                      onPressed: () => WrappedStatsSheet.show(context, theme, widget.player),
-                    ),
-                    IconButton(
-                      tooltip: 'Editar perfil',
-                      icon: Icon(LucideIcons.pencil, color: sub, size: 18),
-                      onPressed: _openEditProfileDialog,
-                    ),
-                    IconButton(
-                      tooltip: 'Cerrar sesión',
-                      icon: const Icon(LucideIcons.logOut, color: Color(0xFFEF4444), size: 18),
-                      onPressed: () async {
-                        await sb.signOut();
+                    PopupMenuButton<String>(
+                      icon: Icon(LucideIcons.ellipsisVertical, color: sub, size: 20),
+                      color: theme.effectiveSurface,
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                      onSelected: (val) async {
+                        if (val == 'edit') {
+                          await _openEditProfileDialog();
+                        } else if (val == 'wrapped') {
+                          WrappedStatsSheet.show(context, theme, widget.player);
+                        } else if (val == 'logout') {
+                          await sb.signOut();
+                        }
                       },
+                      itemBuilder: (_) => [
+                        PopupMenuItem(
+                          value: 'wrapped',
+                          child: Row(
+                            children: [
+                              Icon(LucideIcons.barChart3, color: accent, size: 16),
+                              const SizedBox(width: 10),
+                              Text('Tu Wrapped y Backup', style: TextStyle(color: text, fontSize: 13.5)),
+                            ],
+                          ),
+                        ),
+                        PopupMenuItem(
+                          value: 'edit',
+                          child: Row(
+                            children: [
+                              Icon(LucideIcons.pencil, color: sub, size: 16),
+                              const SizedBox(width: 10),
+                              Text('Editar perfil', style: TextStyle(color: text, fontSize: 13.5)),
+                            ],
+                          ),
+                        ),
+                        const PopupMenuItem(
+                          value: 'logout',
+                          child: Row(
+                            children: [
+                              Icon(LucideIcons.logOut, color: Color(0xFFEF4444), size: 16),
+                              SizedBox(width: 10),
+                              Text('Cerrar sesión', style: TextStyle(color: Color(0xFFEF4444), fontSize: 13.5)),
+                            ],
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 14),
                 Row(
                   children: [
                     Expanded(
@@ -391,32 +423,42 @@ class _FriendsProfileScreenState extends State<FriendsProfileScreen> {
                               },
                         icon: sb.isSyncing
                             ? const SizedBox(
-                                width: 14,
-                                height: 14,
+                                width: 13,
+                                height: 13,
                                 child: CircularProgressIndicator(strokeWidth: 2),
                               )
                             : Icon(LucideIcons.cloud, size: 15, color: accent),
                         label: Text(
-                          sb.isSyncing ? 'Sincronizando...' : 'Sincronizar nube',
-                          style: TextStyle(color: text, fontSize: 12.5),
+                          sb.isSyncing ? 'Sincronizando' : 'Sincronizar',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(color: text, fontSize: 12.5, fontWeight: FontWeight.w600),
                         ),
                         style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
                           side: BorderSide(color: accent.withValues(alpha: 0.4)),
                           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                         ),
                       ),
                     ),
-                    const SizedBox(width: 10),
+                    const SizedBox(width: 8),
                     Expanded(
                       child: OutlinedButton.icon(
-                        onPressed: _loadingHandoff ? null : _loadCloudSnapshot,
-                        icon: Icon(LucideIcons.refreshCw, size: 15, color: sub),
+                        onPressed: () => DevicesHandoffSheet.show(context, theme, widget.player),
+                        icon: Icon(
+                          LucideIcons.monitorSmartphone,
+                          size: 15,
+                          color: sb.otherActiveDevice != null ? const Color(0xFF10B981) : sub,
+                        ),
                         label: Text(
-                          'Ver otro equipo',
-                          style: TextStyle(color: text, fontSize: 12.5),
+                          'Dispositivos',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(color: text, fontSize: 12.5, fontWeight: FontWeight.w600),
                         ),
                         style: OutlinedButton.styleFrom(
-                          side: BorderSide(color: text.withValues(alpha: 0.15)),
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                          side: BorderSide(color: text.withValues(alpha: 0.16)),
                           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                         ),
                       ),
