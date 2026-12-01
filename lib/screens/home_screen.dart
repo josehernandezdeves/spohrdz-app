@@ -4,7 +4,9 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../core/rust_bridge.dart';
 import '../models/models.dart';
 import '../player/audio_controller.dart';
+import '../services/daily_playlist_service.dart';
 import '../theme/theme_controller.dart';
+import '../widgets/daily_playlist_sheet.dart';
 import '../widgets/glass_widgets.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -48,6 +50,7 @@ class _HomeScreenState extends State<HomeScreen> {
     setState(() => _loading = true);
     try {
       final feed = await RustEngine.instance.getHomeFeed();
+      DailyPlaylistService.instance.ensureDailyPlaylistsLoaded(existingFeed: feed);
       if (mounted) {
         setState(() {
           _feed = feed;
@@ -134,6 +137,135 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ),
             ],
+          ),
+          const SizedBox(height: 18),
+
+          // Daily Playlists (Morning / Afternoon / Night)
+          AnimatedBuilder(
+            animation: DailyPlaylistService.instance,
+            builder: (context, _) {
+              final svc = DailyPlaylistService.instance;
+              final activeSlot = svc.currentSlot;
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(LucideIcons.sunMoon, color: accent, size: 18),
+                      const SizedBox(width: 8),
+                      Text(
+                        'Tus 3 Playlists Diarias',
+                        style: TextStyle(color: text, fontSize: 17, fontWeight: FontWeight.w700),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    height: 132,
+                    child: ListView.separated(
+                      scrollDirection: Axis.horizontal,
+                      itemCount: DailySlot.values.length,
+                      separatorBuilder: (_, __) => const SizedBox(width: 12),
+                      itemBuilder: (context, i) {
+                        final slot = DailySlot.values[i];
+                        final pl = svc.getSlot(slot);
+                        final isNow = slot == activeSlot;
+                        final busy = svc.isGenerating(slot);
+                        final icon = slot == DailySlot.morning
+                            ? LucideIcons.sunrise
+                            : (slot == DailySlot.afternoon ? LucideIcons.sun : LucideIcons.moon);
+                        final label = slot == DailySlot.morning
+                            ? 'Mañana'
+                            : (slot == DailySlot.afternoon ? 'Tarde' : 'Noche');
+
+                        return GestureDetector(
+                          onTap: () => DailyPlaylistSheet.show(
+                            context,
+                            slot: slot,
+                            theme: theme,
+                            player: widget.player,
+                            onOpenTrackMenu: widget.onOpenTrackMenu,
+                          ),
+                          child: Container(
+                            width: 210,
+                            padding: const EdgeInsets.all(14),
+                            decoration: BoxDecoration(
+                              color: isNow
+                                  ? accent.withValues(alpha: 0.16)
+                                  : theme.effectiveSurface.withValues(alpha: 0.72),
+                              borderRadius: BorderRadius.circular(18),
+                              border: Border.all(
+                                color: isNow ? accent.withValues(alpha: 0.6) : text.withValues(alpha: 0.1),
+                                width: isNow ? 1.4 : 1,
+                              ),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Icon(icon, color: accent, size: 18),
+                                    const SizedBox(width: 7),
+                                    Text(
+                                      label,
+                                      style: TextStyle(color: text, fontWeight: FontWeight.w800, fontSize: 15),
+                                    ),
+                                    const Spacer(),
+                                    if (isNow)
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                        decoration: BoxDecoration(
+                                          color: accent,
+                                          borderRadius: BorderRadius.circular(8),
+                                        ),
+                                        child: const Text(
+                                          'AHORA',
+                                          style: TextStyle(color: Colors.black, fontSize: 9.5, fontWeight: FontWeight.w900),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                                const SizedBox(height: 8),
+                                Text(
+                                  busy
+                                      ? 'Generando mezcla...'
+                                      : (pl?.subtitle ?? 'Toca para ver o regenerar'),
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(color: sub, fontSize: 12, height: 1.25),
+                                ),
+                                const Spacer(),
+                                Row(
+                                  children: [
+                                    Text(
+                                      pl != null ? '${pl.tracks.length} canciones' : 'Listo',
+                                      style: TextStyle(color: accent, fontSize: 11.5, fontWeight: FontWeight.w700),
+                                    ),
+                                    const Spacer(),
+                                    if (pl != null && pl.tracks.isNotEmpty)
+                                      GestureDetector(
+                                        onTap: () => widget.player.playTrack(
+                                          pl.tracks.first,
+                                          contextQueue: pl.tracks,
+                                        ),
+                                        child: Container(
+                                          padding: const EdgeInsets.all(6),
+                                          decoration: BoxDecoration(color: accent, shape: BoxShape.circle),
+                                          child: const Icon(LucideIcons.play, size: 13, color: Colors.black),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                ],
+              );
+            },
           ),
           const SizedBox(height: 18),
 

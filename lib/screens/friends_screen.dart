@@ -5,23 +5,28 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import '../core/rust_bridge.dart';
+import '../models/models.dart';
 import '../player/audio_controller.dart';
 import '../services/supabase_service.dart';
 import '../theme/theme_controller.dart';
 import '../widgets/devices_handoff_sheet.dart';
 import '../widgets/glass_widgets.dart';
+import '../widgets/joint_playlist_sheet.dart';
 import '../widgets/wrapped_stats_sheet.dart';
 
 class FriendsProfileScreen extends StatefulWidget {
   final ThemeController theme;
   final PlayerController player;
   final VoidCallback onOpenAuth;
+  final void Function(Track track)? onOpenTrackMenu;
 
   const FriendsProfileScreen({
     super.key,
     required this.theme,
     required this.player,
     required this.onOpenAuth,
+    this.onOpenTrackMenu,
   });
 
   @override
@@ -40,6 +45,7 @@ class _FriendsProfileScreenState extends State<FriendsProfileScreen> {
     SupabaseService.instance.addListener(_onSupabaseChanged);
     if (SupabaseService.instance.isLoggedIn) {
       SupabaseService.instance.refreshFriendships();
+      SupabaseService.instance.fetchJointPlaylists();
       _loadCloudSnapshot();
     }
   }
@@ -223,6 +229,58 @@ class _FriendsProfileScreenState extends State<FriendsProfileScreen> {
     );
   }
 
+  Future<void> _openOrCreateJointPlaylist(UserProfile friend) async {
+    final sb = SupabaseService.instance;
+    final me = sb.profile;
+    if (me == null) return;
+    final myId = sb.userId ?? '';
+    final meIsA = myId.compareTo(friend.id) < 0;
+    final userAProf = meIsA ? me : friend;
+    final userBProf = meIsA ? friend : me;
+
+    // Check if one already exists
+    JointPlaylist? existing;
+    for (final jp in sb.jointPlaylists) {
+      if ((jp.userA == userAProf.id && jp.userB == userBProf.id)) {
+        existing = jp;
+        break;
+      }
+    }
+
+    if (existing == null) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Creando playlist conjunta con ${friend.displayName}...'),
+          duration: const Duration(seconds: 2),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      final myLiked = RustEngine.instance.getLikedTracksSync();
+      List<Track> myRecent = [];
+      try {
+        final feed = await RustEngine.instance.getHomeFeed().timeout(const Duration(seconds: 5));
+        myRecent = feed.recent;
+      } catch (_) {}
+      existing = await sb.createOrRefreshJointPlaylist(
+        friend: friend,
+        myLiked: myLiked,
+        myRecent: myRecent,
+      );
+    }
+
+    if (!mounted) return;
+    await JointPlaylistSheet.show(
+      context,
+      playlist: existing,
+      userAProfile: userAProf,
+      userBProfile: userBProf,
+      theme: widget.theme,
+      player: widget.player,
+      onOpenTrackMenu: widget.onOpenTrackMenu ?? (_) {},
+    );
+  }
+
   Widget _buildAvatar({
     required String avatarUrl,
     String? localFile,
@@ -311,6 +369,7 @@ class _FriendsProfileScreenState extends State<FriendsProfileScreen> {
       onRefresh: () async {
         await sb.fetchMyProfile();
         await sb.refreshFriendships();
+        await sb.fetchJointPlaylists();
         await _loadCloudSnapshot();
       },
       child: ListView(
@@ -832,6 +891,11 @@ class _FriendsProfileScreenState extends State<FriendsProfileScreen> {
                           onPressed: () => widget.player.playTrack(track),
                         ),
                       IconButton(
+                        tooltip: 'Playlist conjunta (Fusión)',
+                        icon: Icon(LucideIcons.disc3, color: accent, size: 18),
+                        onPressed: () => _openOrCreateJointPlaylist(f.peer),
+                      ),
+                      IconButton(
                         tooltip: 'Eliminar amigo',
                         icon: Icon(LucideIcons.userMinus, color: sub.withValues(alpha: 0.7), size: 16),
                         onPressed: () => sb.removeFriendship(f.id),
@@ -841,6 +905,76 @@ class _FriendsProfileScreenState extends State<FriendsProfileScreen> {
                 ),
               );
             }),
+
+          // Joint Playlists Section
+          if (sb.jointPlaylists.isNotEmpty) ...[
+            const SizedBox(height: 20),
+            Text(
+              'Playlists conjuntas (${sb.jointPlaylists.length})',
+              style: TextStyle(color: text, fontSize: 15, fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 10),
+            ...sb.jointPlaylists.map((jp) {
+              final myId = sb.userId ?? '';
+              final friendId = jp.userA == myId ? jp.userB : jp.userA;
+              UserProfile? friendProf;
+              for (final f in friends) {
+                if (f.peer.id == friendId) {
+                  friendProf = f.peer;
+                  break;
+                }
+              }
+              if (friendProf == null) return const SizedBox.shrink();
+              final me = sb.profile!;
+              final meIsA = myId.compareTo(friendProf.id) < 0;
+              final uA = meIsA ? me : friendProf;
+              final uB = meIsA ? friendProf : me;
+
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(16),
+                  onTap: () => JointPlaylistSheet.show(
+                    context,
+                    playlist: jp,
+                    userAProfile: uA,
+                    userBProfile: uB,
+                    theme: theme,
+                    player: widget.player,
+                    onOpenTrackMenu: widget.onOpenTrackMenu ?? (_) {},
+                  ),
+                  child: GlassContainer(
+                    theme: theme,
+                    padding: const EdgeInsets.all(14),
+                    child: Row(
+                      children: [
+                        Icon(LucideIcons.disc3, color: accent, size: 24),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                jp.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(color: text, fontWeight: FontWeight.w700, fontSize: 14.5),
+                              ),
+                              Text(
+                                '${jp.tracks.length} canciones · ${jp.affinityPercent}% afinidad musical',
+                                style: TextStyle(color: accent, fontSize: 12, fontWeight: FontWeight.w600),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Icon(LucideIcons.chevronRight, color: sub, size: 18),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            }),
+          ],
         ],
       ),
     );

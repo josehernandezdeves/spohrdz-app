@@ -163,6 +163,66 @@ class CloudDevice {
   }
 }
 
+class JointPlaylistTrack {
+  final Track track;
+  final bool fromUserA;
+  final bool fromUserB;
+
+  const JointPlaylistTrack({
+    required this.track,
+    required this.fromUserA,
+    required this.fromUserB,
+  });
+
+  factory JointPlaylistTrack.fromJson(Map<String, dynamic> j) => JointPlaylistTrack(
+        track: Track.fromJson(j['track'] as Map<String, dynamic>),
+        fromUserA: j['fromUserA'] == true,
+        fromUserB: j['fromUserB'] == true,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'track': track.toJson(),
+        'fromUserA': fromUserA,
+        'fromUserB': fromUserB,
+      };
+}
+
+class JointPlaylist {
+  final String id;
+  final String userA;
+  final String userB;
+  final String name;
+  final int affinityPercent;
+  final List<JointPlaylistTrack> tracks;
+  final DateTime updatedAt;
+
+  const JointPlaylist({
+    required this.id,
+    required this.userA,
+    required this.userB,
+    required this.name,
+    required this.affinityPercent,
+    required this.tracks,
+    required this.updatedAt,
+  });
+
+  factory JointPlaylist.fromJson(Map<String, dynamic> j) {
+    final rawTracks = j['tracks'] as List<dynamic>? ?? [];
+    return JointPlaylist(
+      id: j['id']?.toString() ?? '',
+      userA: j['user_a']?.toString() ?? '',
+      userB: j['user_b']?.toString() ?? '',
+      name: j['name']?.toString() ?? 'Fusión',
+      affinityPercent: (j['affinity_percent'] as num?)?.toInt() ?? 0,
+      tracks: rawTracks
+          .whereType<Map<String, dynamic>>()
+          .map(JointPlaylistTrack.fromJson)
+          .toList(),
+      updatedAt: DateTime.tryParse(j['updated_at']?.toString() ?? '') ?? DateTime.now(),
+    );
+  }
+}
+
 class SupabaseService extends ChangeNotifier {
   SupabaseService._();
   static final SupabaseService instance = SupabaseService._();
@@ -188,6 +248,7 @@ class SupabaseService extends ChangeNotifier {
   List<FriendshipItem> _incomingRequests = [];
   List<FriendshipItem> _outgoingRequests = [];
   List<CloudDevice> _devices = [];
+  List<JointPlaylist> _jointPlaylists = [];
   Timer? _heartbeatTimer;
   bool _heartbeatBusy = false;
   Map<String, dynamic> Function()? _stateProvider;
@@ -206,6 +267,7 @@ class SupabaseService extends ChangeNotifier {
   List<FriendshipItem> get outgoingRequests => _outgoingRequests;
   int get pendingRequestCount => _incomingRequests.length;
   List<CloudDevice> get devices => _devices;
+  List<JointPlaylist> get jointPlaylists => _jointPlaylists;
   List<CloudDevice> get otherDevices =>
       _devices.where((d) => d.id != _deviceId).toList();
   CloudDevice? get otherActiveDevice {
@@ -1018,6 +1080,152 @@ class SupabaseService extends ChangeNotifier {
       'PATCH',
       '/rest/v1/user_devices?id=eq.$targetDeviceId',
       body: {'pending_command': payload},
+    );
+  }
+
+  // -------------------------------------------------------------
+  // JOINT PLAYLISTS (BLEND WITH FRIENDS)
+  // -------------------------------------------------------------
+  Future<List<JointPlaylist>> fetchJointPlaylists() async {
+    if (!isLoggedIn) return [];
+    try {
+      final res = await _httpRequest(
+        'GET',
+        '/rest/v1/joint_playlists?or=(user_a.eq.$_userId,user_b.eq.$_userId)&order=updated_at.desc&select=*',
+      );
+      final rows = res['data'] as List<dynamic>? ?? [];
+      _jointPlaylists = rows
+          .whereType<Map<String, dynamic>>()
+          .map(JointPlaylist.fromJson)
+          .toList();
+      notifyListeners();
+    } catch (e) {
+      debugPrint('[Supabase] fetchJointPlaylists error: $e');
+    }
+    return _jointPlaylists;
+  }
+
+  Future<JointPlaylist> createOrRefreshJointPlaylist({
+    required UserProfile friend,
+    required List<Track> myLiked,
+    required List<Track> myRecent,
+  }) async {
+    if (!isLoggedIn || _userId == null) {
+      throw Exception('Inicia sesión para crear una playlist conjunta.');
+    }
+
+    // 1. Fetch friend's real liked + recent tracks via secure RPC (no recommendations)
+    final rpcRes = await _httpRequest(
+      'POST',
+      '/rest/v1/rpc/spohrdz_get_friend_taste_tracks',
+      body: {'p_friend_id': friend.id},
+    );
+    final rawFriend = rpcRes['data'] as Map<String, dynamic>? ?? {};
+    final friendLiked = (rawFriend['liked_tracks'] as List<dynamic>? ?? [])
+        .whereType<Map<String, dynamic>>()
+        .map(Track.fromJson)
+        .toList();
+    final friendRecent = (rawFriend['recent_tracks'] as List<dynamic>? ?? [])
+        .whereType<Map<String, dynamic>>()
+        .map(Track.fromJson)
+        .toList();
+
+    // Canonical ordering (userA < userB) to satisfy unique(user_a, user_b)
+    final meIsA = _userId!.compareTo(friend.id) < 0;
+    final userA = meIsA ? _userId! : friend.id;
+    final userB = meIsA ? friend.id : _userId!;
+
+    final myMap = <String, Track>{};
+    for (final t in [...myRecent, ...myLiked]) {
+      myMap[t.id] = t;
+    }
+    final friendMap = <String, Track>{};
+    for (final t in [...friendRecent, ...friendLiked]) {
+      friendMap[t.id] = t;
+    }
+
+    final mapA = meIsA ? myMap : friendMap;
+    final mapB = meIsA ? friendMap : myMap;
+
+    // 2. Interleave tracks from A, B, and shared tracks (strictly real listened/liked tracks)
+    final sharedIds = mapA.keys.where((id) => mapB.containsKey(id)).toList();
+    final onlyAIds = mapA.keys.where((id) => !mapB.containsKey(id)).toList();
+    final onlyBIds = mapB.keys.where((id) => !mapA.containsKey(id)).toList();
+
+    final combined = <JointPlaylistTrack>[];
+    int iS = 0, iA = 0, iB = 0;
+    while (combined.length < 40 &&
+        (iS < sharedIds.length || iA < onlyAIds.length || iB < onlyBIds.length)) {
+      if (iS < sharedIds.length) {
+        final id = sharedIds[iS++];
+        combined.add(JointPlaylistTrack(track: mapA[id]!, fromUserA: true, fromUserB: true));
+      }
+      if (combined.length < 40 && iA < onlyAIds.length) {
+        final id = onlyAIds[iA++];
+        combined.add(JointPlaylistTrack(track: mapA[id]!, fromUserA: true, fromUserB: false));
+      }
+      if (combined.length < 40 && iB < onlyBIds.length) {
+        final id = onlyBIds[iB++];
+        combined.add(JointPlaylistTrack(track: mapB[id]!, fromUserA: false, fromUserB: true));
+      }
+    }
+
+    // 3. Calculate musical affinity % based on shared tracks, artists, and genres in this playlist
+    int affinity = 0;
+    if (mapA.isNotEmpty && mapB.isNotEmpty) {
+      final artistsA = mapA.values.map((t) => t.artist.toLowerCase().trim()).where((s) => s.isNotEmpty).toSet();
+      final artistsB = mapB.values.map((t) => t.artist.toLowerCase().trim()).where((s) => s.isNotEmpty).toSet();
+      final sharedArtists = artistsA.intersection(artistsB).length;
+      final minArtists = artistsA.length < artistsB.length ? artistsA.length : artistsB.length;
+
+      final genresA = mapA.values.map((t) => t.primaryGenre.toLowerCase().trim()).where((s) => s.isNotEmpty && s != 'música').toSet();
+      final genresB = mapB.values.map((t) => t.primaryGenre.toLowerCase().trim()).where((s) => s.isNotEmpty && s != 'música').toSet();
+      final sharedGenres = genresA.intersection(genresB).length;
+      final minGenres = genresA.length < genresB.length ? genresA.length : genresB.length;
+
+      final minTracks = mapA.length < mapB.length ? mapA.length : mapB.length;
+
+      final trackScore = minTracks > 0 ? (sharedIds.length / minTracks).clamp(0.0, 1.0) : 0.0;
+      final artistScore = minArtists > 0 ? (sharedArtists / minArtists).clamp(0.0, 1.0) : 0.0;
+      final genreScore = minGenres > 0 ? (sharedGenres / minGenres).clamp(0.0, 1.0) : 0.0;
+
+      final rawScore = (trackScore * 0.45 + artistScore * 0.35 + genreScore * 0.20) * 100.0;
+      affinity = rawScore.round().clamp(12, 99);
+    }
+
+    final myName = (_profile?.displayName ?? 'Tú').split(' ').first;
+    final friendFirst = friend.displayName.split(' ').first;
+    final title = 'Fusión: $myName & $friendFirst';
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+
+    final res = await _httpRequest(
+      'POST',
+      '/rest/v1/joint_playlists?on_conflict=user_a,user_b',
+      body: {
+        'user_a': userA,
+        'user_b': userB,
+        'name': title,
+        'affinity_percent': affinity,
+        'tracks': combined.map((t) => t.toJson()).toList(),
+        'created_by': _userId,
+        'updated_at': nowIso,
+      },
+      extraHeaders: {'Prefer': 'resolution=merge-duplicates,return=representation'},
+    );
+
+    final list = res['data'] as List<dynamic>? ?? [];
+    await fetchJointPlaylists();
+    if (list.isNotEmpty) {
+      return JointPlaylist.fromJson(list.first as Map<String, dynamic>);
+    }
+    return JointPlaylist(
+      id: '',
+      userA: userA,
+      userB: userB,
+      name: title,
+      affinityPercent: affinity,
+      tracks: combined,
+      updatedAt: DateTime.now(),
     );
   }
 }
