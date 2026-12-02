@@ -419,6 +419,7 @@ class PlayerController extends ChangeNotifier {
     };
     audioHandler.onDurationChanged = (d) {
       durationNotifier.value = d;
+      _syncDiscordRpc();
     };
     audioHandler.onPlayingChanged = (playing) {
       if (_isPlaying != playing) {
@@ -1347,11 +1348,14 @@ class PlayerController extends ChangeNotifier {
     if (Platform.isWindows) {
       final track = currentTrack;
       if (track != null) {
+        final effectiveDuration = durationNotifier.value.inSeconds > 0
+            ? durationNotifier.value
+            : Duration(seconds: track.durationSec);
         DiscordRpcService.instance.updateActivity(
           title: track.title,
           artist: track.artist,
           position: positionNotifier.value,
-          duration: durationNotifier.value,
+          duration: effectiveDuration,
           isPlaying: _isPlaying,
           artworkUrl: track.coverUrl,
         );

@@ -181,16 +181,21 @@ class DiscordRpcService extends ChangeNotifier {
     _nonce++;
     final pid = pidInstance;
 
+    final cleanTitle = title.trim().isEmpty ? 'Spohrdz' : title.trim();
+    final cleanArtist = artist.trim().isEmpty ? 'Música' : artist.trim();
+
     final Map<String, dynamic> activity = {
-      'details': title.length > 128 ? '${title.substring(0, 125)}...' : title,
-      'state': artist.length > 128 ? '${artist.substring(0, 125)}...' : artist,
+      'type': 2, // 2 = Listening ("Escuchando" + music progress bar)
+      'status_display_type': 2, // Show song title in status text
+      'details': cleanTitle.length > 128 ? '${cleanTitle.substring(0, 125)}...' : cleanTitle,
+      'state': cleanArtist.length > 128 ? '${cleanArtist.substring(0, 125)}...' : cleanArtist,
       'assets': {
         'large_image': (artworkUrl != null && artworkUrl.startsWith('http'))
             ? artworkUrl
             : 'spohrdz_logo',
-        'large_text': '$title - $artist',
+        'large_text': '$cleanTitle · $cleanArtist',
         'small_image': isPlaying ? 'play' : 'pause',
-        'small_text': isPlaying ? 'Reproduciendo en Spohrdz' : 'Pausado',
+        'small_text': isPlaying ? 'Reproduciendo en Spohrdz' : 'En pausa',
       },
     };
 
@@ -199,8 +204,8 @@ class DiscordRpcService extends ChangeNotifier {
       final startMs = nowMs - position.inMilliseconds;
       final endMs = startMs + duration.inMilliseconds;
       activity['timestamps'] = {
-        'start': (startMs / 1000).round(),
-        'end': (endMs / 1000).round(),
+        'start': (startMs / 1000).floor(),
+        'end': (endMs / 1000).floor(),
       };
     }
 
