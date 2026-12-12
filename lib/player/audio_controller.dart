@@ -160,16 +160,15 @@ class SpohrdzAudioHandler extends BaseAudioHandler with SeekHandler {
     } else {
       bool loaded = false;
       try {
-        await p.setAudioSource(AudioSource.uri(Uri.parse(stream.url)));
+        // Always pass matching client User-Agent headers first so GVS does not 403
+        await p.setAudioSource(
+          AudioSource.uri(
+            Uri.parse(stream.url),
+            headers: stream.headers.isNotEmpty ? stream.headers : null,
+          ),
+        );
         loaded = true;
-      } catch (_) {
-        try {
-          await p.setAudioSource(
-            AudioSource.uri(Uri.parse(stream.url), headers: stream.headers),
-          );
-          loaded = true;
-        } catch (_) {}
-      }
+      } catch (_) {}
 
       if (!loaded) {
         final cachedPath = await RustEngine.instance.cacheAudio(track.id);

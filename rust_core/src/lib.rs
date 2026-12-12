@@ -77,12 +77,20 @@ pub extern "C" fn spohrdz_init(data_dir_ptr: *const c_char) -> *mut c_char {
     };
 
     let http = match reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
-        .connect_timeout(std::time::Duration::from_secs(6))
+        .local_address(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED))
+        .timeout(std::time::Duration::from_secs(15))
+        .connect_timeout(std::time::Duration::from_secs(8))
         .build()
     {
         Ok(c) => c,
-        Err(e) => return string_to_c_char(ApiResponse::<bool>::err(e)),
+        Err(_) => match reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(15))
+            .connect_timeout(std::time::Duration::from_secs(8))
+            .build()
+        {
+            Ok(c) => c,
+            Err(e) => return string_to_c_char(ApiResponse::<bool>::err(e)),
+        },
     };
 
     let _ = STATE.set(AppState { db, http, data_dir });

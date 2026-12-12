@@ -3,7 +3,96 @@ use std::path::{Path, PathBuf};
 
 use crate::db::Database;
 use crate::innertube;
-use crate::models::{DownloadStats, Track};
+use crate::models::{DownloadStats, StreamInfo, Track};
+
+const CHUNK_SIZE: usize = 512 * 1024; // 512 KB Range chunks to avoid GVS 403/throttling
+
+/// Downloads full audio using chunked HTTP Range requests (206 Partial Content),
+/// automatically falling back across verified stream candidates if any returns 403.
+async fn download_stream_bytes(
+    client: &reqwest::Client,
+    video_id: &str,
+) -> Result<(Vec<u8>, String)> {
+    let candidates = innertube::resolve_audio_candidates_verified(client, video_id, 4).await?;
+    let mut last_err = anyhow::anyhow!("No playable stream candidates");
+
+    for cand in candidates {
+        match fetch_chunked_or_full(client, &cand).await {
+            Ok(bytes) if bytes.len() >= 32_768 => {
+                return Ok((bytes, cand.mime_type));
+            }
+            Ok(bytes) => {
+                last_err = anyhow::anyhow!("Empty/short audio payload ({} bytes)", bytes.len());
+            }
+            Err(e) => {
+                last_err = e;
+            }
+        }
+    }
+
+    Err(last_err)
+}
+
+async fn fetch_chunked_or_full(client: &reqwest::Client, stream: &StreamInfo) -> Result<Vec<u8>> {
+    let mut out: Vec<u8> = Vec::new();
+    let mut start: usize = 0;
+    let mut total_size: Option<usize> = None;
+
+    loop {
+        let end = start + CHUNK_SIZE - 1;
+        let mut req = client
+            .get(&stream.url)
+            .header("Range", format!("bytes={}-{}", start, end))
+            .timeout(std::time::Duration::from_secs(45));
+        for (k, v) in &stream.headers {
+            req = req.header(k, v);
+        }
+
+        let resp = req.send().await?;
+        let status = resp.status();
+
+        if status == reqwest::StatusCode::OK {
+            // Server ignored Range and sent full body
+            let full = resp.bytes().await?;
+            return Ok(full.to_vec());
+        }
+
+        if status != reqwest::StatusCode::PARTIAL_CONTENT && !status.is_success() {
+            anyhow::bail!("HTTP error: {}", status);
+        }
+
+        if total_size.is_none() {
+            if let Some(cr) = resp.headers().get(reqwest::header::CONTENT_RANGE) {
+                if let Ok(cr_str) = cr.to_str() {
+                    // Format: "bytes 0-524287/3456789"
+                    if let Some(slash) = cr_str.rfind('/') {
+                        if let Ok(tot) = cr_str[slash + 1..].trim().parse::<usize>() {
+                            total_size = Some(tot);
+                            out.reserve(tot.min(32 * 1024 * 1024));
+                        }
+                    }
+                }
+            }
+        }
+
+        let chunk = resp.bytes().await?;
+        if chunk.is_empty() {
+            break;
+        }
+        out.extend_from_slice(&chunk);
+        start = out.len();
+
+        if let Some(tot) = total_size {
+            if start >= tot {
+                break;
+            }
+        } else if chunk.len() < CHUNK_SIZE {
+            break;
+        }
+    }
+
+    Ok(out)
+}
 
 pub fn offline_audio_dir(base_dir: &Path) -> PathBuf {
     base_dir.join("offline_audio")
@@ -41,30 +130,15 @@ pub async fn cache_stream_to_file(
         }
     }
 
-    let stream = innertube::resolve_audio_stream(client, video_id).await?;
-    let ext = if stream.mime_type.contains("video/mp4") {
+    let (bytes, mime_type) = download_stream_bytes(client, video_id).await?;
+    let ext = if mime_type.contains("video/mp4") {
         "mp4"
-    } else if stream.mime_type.contains("webm") {
+    } else if mime_type.contains("webm") {
         "webm"
     } else {
         "m4a"
     };
     let out_path = dir.join(format!("{}.{}", video_id, ext));
-
-    let mut req = client
-        .get(&stream.url)
-        .timeout(std::time::Duration::from_secs(90));
-    for (k, v) in &stream.headers {
-        req = req.header(k, v);
-    }
-    let resp = req.send().await?;
-    if !resp.status().is_success() {
-        anyhow::bail!("Stream HTTP error: {}", resp.status());
-    }
-    let bytes = resp.bytes().await?;
-    if bytes.len() < 32_768 {
-        anyhow::bail!("Audio stream returned empty/invalid payload ({} bytes)", bytes.len());
-    }
     tokio::fs::write(&out_path, &bytes).await?;
 
     // Trim cache to latest 8 files to save storage on entry-level phones
@@ -102,32 +176,16 @@ pub async fn download_track_offline(
     tokio::fs::create_dir_all(&audio_dir).await?;
     tokio::fs::create_dir_all(&covers_dir).await?;
 
-    // 1. Resolve verified stream
-    let stream = innertube::resolve_audio_stream(client, &track.id).await?;
-    let ext = if stream.mime_type.contains("video/mp4") {
+    // 1. Download verified audio bytes via chunked Range requests (with multi-client fallback)
+    let (audio_bytes, mime_type) = download_stream_bytes(client, &track.id).await?;
+    let ext = if mime_type.contains("video/mp4") {
         "mp4"
-    } else if stream.mime_type.contains("webm") {
+    } else if mime_type.contains("webm") {
         "webm"
     } else {
         "m4a"
     };
     let audio_path = audio_dir.join(format!("{}.{}", track.id, ext));
-
-    // 2. Download audio bytes with strict HTTP status + size validation
-    let mut req = client
-        .get(&stream.url)
-        .timeout(std::time::Duration::from_secs(90));
-    for (k, v) in &stream.headers {
-        req = req.header(k, v);
-    }
-    let resp = req.send().await?;
-    if !resp.status().is_success() {
-        anyhow::bail!("Download HTTP error: {}", resp.status());
-    }
-    let audio_bytes = resp.bytes().await?;
-    if audio_bytes.len() < 32_768 {
-        anyhow::bail!("Downloaded file was invalid ({} bytes)", audio_bytes.len());
-    }
     tokio::fs::write(&audio_path, &audio_bytes).await?;
 
     // 3. Download cover image for offline display

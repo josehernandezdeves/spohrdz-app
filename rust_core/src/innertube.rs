@@ -546,6 +546,15 @@ async fn verify_stream_url(client: &reqwest::Client, url: &str, user_agent: &str
 /// Uses fresh visitorData and prioritizes ANDROID 20.10 progressive mp4 (AAC, exempt from 403/poToken)
 /// plus verified adaptive audio formats from ANDROID and IOS as automatic fallbacks.
 pub async fn resolve_audio_stream(client: &reqwest::Client, video_id: &str) -> Result<StreamInfo> {
+    let mut all = resolve_audio_candidates_verified(client, video_id, 1).await?;
+    all.pop().ok_or_else(|| anyhow!("No playable audio stream found"))
+}
+
+pub async fn resolve_audio_candidates_verified(
+    client: &reqwest::Client,
+    video_id: &str,
+    max_candidates: usize,
+) -> Result<Vec<StreamInfo>> {
     let clients = [
         (
             "ANDROID",
@@ -571,6 +580,7 @@ pub async fn resolve_audio_stream(client: &reqwest::Client, video_id: &str) -> R
     ];
 
     let mut last_err = String::from("No playable audio stream found");
+    let mut verified = Vec::new();
 
     for (client_name, client_version, user_agent, os_name, os_version) in clients {
         let visitor_data = fetch_visitor_data(client, client_name, client_version, user_agent).await;
@@ -628,7 +638,10 @@ pub async fn resolve_audio_stream(client: &reqwest::Client, video_id: &str) -> R
         let candidates = collect_audio_candidates(&root, video_id, user_agent);
         for cand in candidates {
             if verify_stream_url(client, &cand.url, user_agent).await {
-                return Ok(cand);
+                verified.push(cand);
+                if verified.len() >= max_candidates {
+                    return Ok(verified);
+                }
             }
         }
 
@@ -639,6 +652,9 @@ pub async fn resolve_audio_stream(client: &reqwest::Client, video_id: &str) -> R
         }
     }
 
+    if !verified.is_empty() {
+        return Ok(verified);
+    }
     Err(anyhow!(last_err))
 }
 
