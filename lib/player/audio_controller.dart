@@ -60,30 +60,49 @@ class SpohrdzAudioHandler extends BaseAudioHandler with SeekHandler {
     _durSub?.cancel();
     _playingSub?.cancel();
 
-    _eventSub = p.playbackEventStream.listen((ev) {
-      if (!identical(p, player)) return;
-      _broadcastState();
-    });
-    _stateSub = p.processingStateStream.listen((state) {
-      if (!identical(p, player)) return;
-      _broadcastState();
-      if (state == ProcessingState.completed) {
-        onTrackCompletedCallback?.call();
-      }
-    });
-    _posSub = p.positionStream.listen((pos) {
-      if (!identical(p, player)) return;
-      onPositionChanged?.call(pos);
-    });
-    _durSub = p.durationStream.listen((d) {
-      if (!identical(p, player)) return;
-      if (d != null) onDurationChanged?.call(d);
-    });
-    _playingSub = p.playingStream.listen((pl) {
-      if (!identical(p, player)) return;
-      _broadcastState();
-      onPlayingChanged?.call(pl);
-    });
+    _eventSub = p.playbackEventStream.listen(
+      (ev) {
+        if (!identical(p, player)) return;
+        _broadcastState();
+      },
+      onError: (Object e, StackTrace st) {
+        debugPrint('[SpohrdzPlayer] playbackEventStream error: $e');
+      },
+    );
+    _stateSub = p.processingStateStream.listen(
+      (state) {
+        if (!identical(p, player)) return;
+        _broadcastState();
+        if (state == ProcessingState.completed) {
+          onTrackCompletedCallback?.call();
+        }
+      },
+      onError: (Object e, StackTrace st) {
+        debugPrint('[SpohrdzPlayer] processingStateStream error: $e');
+      },
+    );
+    _posSub = p.positionStream.listen(
+      (pos) {
+        if (!identical(p, player)) return;
+        onPositionChanged?.call(pos);
+      },
+      onError: (Object _, StackTrace __) {},
+    );
+    _durSub = p.durationStream.listen(
+      (d) {
+        if (!identical(p, player)) return;
+        if (d != null) onDurationChanged?.call(d);
+      },
+      onError: (Object _, StackTrace __) {},
+    );
+    _playingSub = p.playingStream.listen(
+      (pl) {
+        if (!identical(p, player)) return;
+        _broadcastState();
+        onPlayingChanged?.call(pl);
+      },
+      onError: (Object _, StackTrace __) {},
+    );
   }
 
   void _broadcastState() {
@@ -168,10 +187,13 @@ class SpohrdzAudioHandler extends BaseAudioHandler with SeekHandler {
           ),
         );
         loaded = true;
-      } catch (_) {}
+      } catch (e) {
+        debugPrint('[SpohrdzPlayer] ExoPlayer URI failed ($e), falling back to Rust cacheAudio...');
+      }
 
       if (!loaded) {
         final cachedPath = await RustEngine.instance.cacheAudio(track.id);
+        debugPrint('[SpohrdzPlayer] cacheAudio succeeded: $cachedPath');
         await p.setAudioSource(AudioSource.file(cachedPath));
       }
     }
@@ -240,7 +262,9 @@ class SpohrdzAudioHandler extends BaseAudioHandler with SeekHandler {
         mediaItem.add(mediaItem.value!.copyWith(duration: realDur));
       }
 
-      unawaited(incoming.play());
+      unawaited(incoming.play().catchError((Object e) {
+        debugPrint('[SpohrdzPlayer] incoming.play error: $e');
+      }));
       // Overlap fade-out of outgoing track and fade-in of incoming track simultaneously
       unawaited(
         _rampVolumeFor(outgoing, outgoing.volume, 0.0, cfMs).then((_) async {
@@ -277,7 +301,9 @@ class SpohrdzAudioHandler extends BaseAudioHandler with SeekHandler {
 
     if (fadeDurationMs > 0) {
       await player.setVolume(0.0);
-      unawaited(player.play());
+      unawaited(player.play().catchError((Object e) {
+        debugPrint('[SpohrdzPlayer] player.play error: $e');
+      }));
       await _rampVolume(0.0, 1.0, fadeDurationMs);
     } else {
       await player.setVolume(1.0);
@@ -1179,6 +1205,7 @@ class PlayerController extends ChangeNotifier {
         }
       });
     } catch (e) {
+      debugPrint('[SpohrdzPlayer] _loadAndPlayCurrent error for ${track.id}: $e');
       final shortErr = e.toString().replaceAll('Exception: ', '');
       _errorMessage = 'No se pudo reproducir "${track.title}": $shortErr';
     } finally {

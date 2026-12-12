@@ -522,13 +522,14 @@ async fn fetch_visitor_data(client: &reqwest::Client, client_name: &str, client_
     String::new()
 }
 
-/// Verifies a candidate stream URL actually returns HTTP 200/206 with real media bytes
-/// (filtering out 403 Forbidden GVS responses before handing the URL to ExoPlayer).
+/// Verifies a candidate stream URL actually returns HTTP 200/206 past the 1 MiB
+/// preview threshold (YouTube GVS often serves bytes 0..1MiB and then 403s).
+/// Falls back to bytes 0-16383 only if the track itself is smaller than 1.2 MB (HTTP 416).
 async fn verify_stream_url(client: &reqwest::Client, url: &str, user_agent: &str) -> bool {
     if let Ok(resp) = client
         .get(url)
         .header("User-Agent", user_agent)
-        .header("Range", "bytes=0-16383")
+        .header("Range", "bytes=1200000-1216383")
         .send()
         .await
     {
@@ -537,14 +538,41 @@ async fn verify_stream_url(client: &reqwest::Client, url: &str, user_agent: &str
             if let Ok(bytes) = resp.bytes().await {
                 return bytes.len() >= 1024;
             }
+        } else if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
+            // Track is smaller than 1.2 MB; verify the beginning instead
+            if let Ok(resp2) = client
+                .get(url)
+                .header("User-Agent", user_agent)
+                .header("Range", "bytes=0-16383")
+                .send()
+                .await
+            {
+                if resp2.status().is_success() {
+                    if let Ok(bytes) = resp2.bytes().await {
+                        return bytes.len() >= 1024;
+                    }
+                }
+            }
         }
     }
     false
 }
 
+struct InnerTubeClientProfile {
+    name: &'static str,
+    version: &'static str,
+    client_id: &'static str,
+    user_agent: &'static str,
+    os_name: Option<&'static str>,
+    os_version: Option<&'static str>,
+    device_make: Option<&'static str>,
+    device_model: Option<&'static str>,
+    android_sdk: Option<u32>,
+}
+
 /// Resolves a verified, playable audio stream URL for a YouTube/YTM video_id.
-/// Uses fresh visitorData and prioritizes ANDROID 20.10 progressive mp4 (AAC, exempt from 403/poToken)
-/// plus verified adaptive audio formats from ANDROID and IOS as automatic fallbacks.
+/// Prioritizes IOS_PRODUCER (exempt from GVS poToken 403s) with VISIONOS, ANDROID,
+/// and IOS fallbacks, verifying every candidate past the 1 MiB GVS cutoff.
 pub async fn resolve_audio_stream(client: &reqwest::Client, video_id: &str) -> Result<StreamInfo> {
     let mut all = resolve_audio_candidates_verified(client, video_id, 1).await?;
     all.pop().ok_or_else(|| anyhow!("No playable audio stream found"))
@@ -556,49 +584,83 @@ pub async fn resolve_audio_candidates_verified(
     max_candidates: usize,
 ) -> Result<Vec<StreamInfo>> {
     let clients = [
-        (
-            "ANDROID",
-            "20.10.38",
-            "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip",
-            Some("Android"),
-            Some("14"),
-        ),
-        (
-            "IOS",
-            "20.10.4",
-            "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
-            Some("iOS"),
-            Some("18.3.2"),
-        ),
-        (
-            "ANDROID_VR",
-            "1.65.10",
-            "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
-            Some("Android"),
-            Some("12L"),
-        ),
+        InnerTubeClientProfile {
+            name: "IOS_PRODUCER",
+            version: "0.147.945",
+            client_id: "92",
+            user_agent: "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+            os_name: Some("iPhone"),
+            os_version: Some("18.3.2.22D82"),
+            device_make: Some("Apple"),
+            device_model: Some("iPhone16,2"),
+            android_sdk: None,
+        },
+        InnerTubeClientProfile {
+            name: "VISIONOS",
+            version: "1.02",
+            client_id: "101",
+            user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+            os_name: Some("visionOS"),
+            os_version: Some("26.5.23O471"),
+            device_make: Some("Apple"),
+            device_model: Some("RealityDevice17,1"),
+            android_sdk: None,
+        },
+        InnerTubeClientProfile {
+            name: "ANDROID",
+            version: "20.10.38",
+            client_id: "3",
+            user_agent: "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip",
+            os_name: Some("Android"),
+            os_version: Some("14"),
+            device_make: None,
+            device_model: None,
+            android_sdk: Some(34),
+        },
+        InnerTubeClientProfile {
+            name: "IOS",
+            version: "20.10.4",
+            client_id: "5",
+            user_agent: "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+            os_name: Some("iPhone"),
+            os_version: Some("18.3.2.22D82"),
+            device_make: Some("Apple"),
+            device_model: Some("iPhone16,2"),
+            android_sdk: None,
+        },
     ];
 
     let mut last_err = String::from("No playable audio stream found");
     let mut verified = Vec::new();
 
-    for (client_name, client_version, user_agent, os_name, os_version) in clients {
-        let visitor_data = fetch_visitor_data(client, client_name, client_version, user_agent).await;
+    for profile in clients {
+        let visitor_data =
+            fetch_visitor_data(client, profile.name, profile.version, profile.user_agent).await;
 
         let mut client_obj = json!({
-            "clientName": client_name,
-            "clientVersion": client_version,
+            "clientName": profile.name,
+            "clientVersion": profile.version,
+            "userAgent": profile.user_agent,
             "hl": "es",
             "gl": "US"
         });
         if !visitor_data.is_empty() {
             client_obj["visitorData"] = json!(visitor_data);
         }
-        if let Some(os) = os_name {
+        if let Some(os) = profile.os_name {
             client_obj["osName"] = json!(os);
         }
-        if let Some(ver) = os_version {
+        if let Some(ver) = profile.os_version {
             client_obj["osVersion"] = json!(ver);
+        }
+        if let Some(make) = profile.device_make {
+            client_obj["deviceMake"] = json!(make);
+        }
+        if let Some(model) = profile.device_model {
+            client_obj["deviceModel"] = json!(model);
+        }
+        if let Some(sdk) = profile.android_sdk {
+            client_obj["androidSdkVersion"] = json!(sdk);
         }
 
         let payload = json!({
@@ -612,8 +674,10 @@ pub async fn resolve_audio_candidates_verified(
 
         let mut req = client
             .post(YT_PLAYER_URL)
-            .header("User-Agent", user_agent)
-            .header("Content-Type", "application/json");
+            .header("User-Agent", profile.user_agent)
+            .header("Content-Type", "application/json")
+            .header("X-YouTube-Client-Name", profile.client_id)
+            .header("X-YouTube-Client-Version", profile.version);
         if !visitor_data.is_empty() {
             req = req.header("X-Goog-Visitor-Id", &visitor_data);
         }
@@ -634,10 +698,9 @@ pub async fn resolve_audio_candidates_verified(
             }
         };
 
-        // Collect candidates: progressive mp4 (AAC, exempt from 403 on Art Tracks) + adaptive audio
-        let candidates = collect_audio_candidates(&root, video_id, user_agent);
+        let candidates = collect_audio_candidates(&root, video_id, profile.user_agent);
         for cand in candidates {
-            if verify_stream_url(client, &cand.url, user_agent).await {
+            if verify_stream_url(client, &cand.url, profile.user_agent).await {
                 verified.push(cand);
                 if verified.len() >= max_candidates {
                     return Ok(verified);
@@ -646,9 +709,9 @@ pub async fn resolve_audio_candidates_verified(
         }
 
         if let Some(reason) = root.pointer("/playabilityStatus/reason").and_then(|v| v.as_str()) {
-            last_err = format!("{}: {}", client_name, reason);
+            last_err = format!("{}: {}", profile.name, reason);
         } else {
-            last_err = format!("{}: streams rejected (403)", client_name);
+            last_err = format!("{}: streams rejected (403)", profile.name);
         }
     }
 
