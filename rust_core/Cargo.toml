@@ -18,6 +18,13 @@ chrono = "0.4"
 urlencoding = "2"
 once_cell = "1"
 anyhow = "1"
+rustfft = "6"
+realfft = "3"
+byteorder = "1"
+crc32fast = "1"
+base64 = "0.22"
+uuid = { version = "1", features = ["v4"] }
+rand = "0.8"
 
 [profile.release]
 opt-level = "z"

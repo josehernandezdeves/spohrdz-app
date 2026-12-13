@@ -8,7 +8,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../theme/theme_controller.dart';
 
-const String kAppVersion = '2.2.3';
+const String kAppVersion = '2.3.0';
 const String kGithubRepo = 'josehernandezdeves/spohrdz-app';
 
 class UpdateInfo {

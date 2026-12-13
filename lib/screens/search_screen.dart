@@ -7,6 +7,7 @@ import '../models/models.dart';
 import '../player/audio_controller.dart';
 import '../theme/theme_controller.dart';
 import '../widgets/glass_widgets.dart';
+import '../widgets/shazam_sheet.dart';
 import 'artist_profile_screen.dart';
 
 class SearchScreen extends StatefulWidget {
@@ -173,6 +174,26 @@ class _SearchScreenState extends State<SearchScreen> {
                   },
                   icon: Icon(LucideIcons.x, color: sub, size: 18),
                 ),
+              IconButton(
+                tooltip: 'Identificar canción (Shazam)',
+                onPressed: () {
+                  FocusScope.of(context).unfocus();
+                  showModalBottomSheet(
+                    context: context,
+                    backgroundColor: theme.effectiveSurface,
+                    isScrollControlled: true,
+                    shape: const RoundedRectangleBorder(
+                      borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+                    ),
+                    builder: (_) => ShazamSheet(
+                      theme: theme,
+                      player: widget.player,
+                      onSearchQuery: (q) => _runSearch(q),
+                    ),
+                  );
+                },
+                icon: Icon(LucideIcons.audioLines, color: accent, size: 20),
+              ),
             ],
           ),
         ),

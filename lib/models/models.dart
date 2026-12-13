@@ -293,3 +293,35 @@ class ImportPlaylistResult {
         totalFound: (j['total_found'] as num?)?.toInt() ?? 0,
       );
 }
+
+class ShazamMatch {
+  final bool found;
+  final String title;
+  final String artist;
+  final String album;
+  final String coverUrl;
+  final List<String> genres;
+  final Track? track;
+
+  const ShazamMatch({
+    required this.found,
+    this.title = '',
+    this.artist = '',
+    this.album = '',
+    this.coverUrl = '',
+    this.genres = const [],
+    this.track,
+  });
+
+  factory ShazamMatch.fromJson(Map<String, dynamic> j) => ShazamMatch(
+        found: j['found'] == true,
+        title: j['title'] as String? ?? '',
+        artist: j['artist'] as String? ?? '',
+        album: j['album'] as String? ?? '',
+        coverUrl: j['cover_url'] as String? ?? '',
+        genres: (j['genres'] as List<dynamic>? ?? []).map((e) => e.toString()).toList(),
+        track: j['track'] != null
+            ? Track.fromJson(j['track'] as Map<String, dynamic>)
+            : null,
+      );
+}

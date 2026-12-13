@@ -6,6 +6,8 @@ mod metadata;
 mod models;
 mod palette;
 mod recommender;
+mod shazam;
+mod shazam_hanning;
 
 use once_cell::sync::{Lazy, OnceCell};
 use std::ffi::{CStr, CString};
@@ -516,5 +518,26 @@ pub extern "C" fn spohrdz_import_playlist_url(url_ptr: *const c_char) -> *mut c_
     match res {
         Ok(result) => string_to_c_char(ApiResponse::success(result)),
         Err(e) => string_to_c_char(ApiResponse::<models::ImportPlaylistResult>::err(e)),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn spohrdz_recognize_pcm(pcm_ptr: *const u8, len: usize) -> *mut c_char {
+    if pcm_ptr.is_null() || len == 0 {
+        return string_to_c_char(ApiResponse::<shazam::ShazamMatch>::err("Empty audio buffer"));
+    }
+    let state = match get_state() {
+        Ok(s) => s,
+        Err(e) => return string_to_c_char(ApiResponse::<shazam::ShazamMatch>::err(e)),
+    };
+
+    let bytes = unsafe { std::slice::from_raw_parts(pcm_ptr, len) };
+    let res = RUNTIME.block_on(async {
+        shazam::recognize_pcm_16khz(&state.http, &state.db, bytes).await
+    });
+
+    match res {
+        Ok(matched) => string_to_c_char(ApiResponse::success(matched)),
+        Err(e) => string_to_c_char(ApiResponse::<shazam::ShazamMatch>::err(e)),
     }
 }

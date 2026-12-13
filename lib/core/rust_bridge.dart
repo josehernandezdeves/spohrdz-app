@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
 
@@ -37,6 +38,9 @@ typedef _Int32Dart = Pointer<Utf8> Function(int);
 
 typedef _Int64Int32Native = Pointer<Utf8> Function(Int64, Int32);
 typedef _Int64Int32Dart = Pointer<Utf8> Function(int, int);
+
+typedef _BytesLenNative = Pointer<Utf8> Function(Pointer<Uint8>, IntPtr);
+typedef _BytesLenDart = Pointer<Utf8> Function(Pointer<Uint8>, int);
 
 DynamicLibrary _openLibrary() {
   if (Platform.isAndroid) {
@@ -451,5 +455,20 @@ class RustEngine {
       }
     });
     return ImportPlaylistResult.fromJson(_unwrapResponse(raw) as Map<String, dynamic>);
+  }
+
+  Future<ShazamMatch> recognizePcm(Uint8List pcmBytes) async {
+    final raw = await Isolate.run(() {
+      final lib = _openLibrary();
+      final fn = lib.lookupFunction<_BytesLenNative, _BytesLenDart>('spohrdz_recognize_pcm');
+      final ptr = calloc<Uint8>(pcmBytes.length);
+      try {
+        ptr.asTypedList(pcmBytes.length).setAll(0, pcmBytes);
+        return _consumeCString(lib, fn(ptr, pcmBytes.length));
+      } finally {
+        calloc.free(ptr);
+      }
+    });
+    return ShazamMatch.fromJson(_unwrapResponse(raw) as Map<String, dynamic>);
   }
 }
