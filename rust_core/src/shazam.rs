@@ -155,32 +155,45 @@ impl DecodedSignature {
     }
 }
 
+const FFT_BINS: usize = 1025;
+const FFT_RING: usize = 256;
+
 struct SignatureGenerator {
-    ring_buffer_of_samples: Box<[i16; 2048]>,
+    ring_buffer_of_samples: Vec<i16>,
     ring_buffer_of_samples_index: usize,
-    reordered_ring_buffer_of_samples: Box<[f32; 2048]>,
-    complex_fft_output: Box<[Complex<f32>; 1025]>,
-    fft_outputs: Box<[[f32; 1025]; 256]>,
+    reordered_ring_buffer_of_samples: Vec<f32>,
+    complex_fft_output: Vec<Complex<f32>>,
+    /// Flat heap buffer: FFT_RING * FFT_BINS floats (~1 MB, allocated directly on heap)
+    fft_outputs: Vec<f32>,
     fft_outputs_index: u8,
-    fft_object: RealFftPlanner<f32>,
-    spread_fft_outputs: Box<[[f32; 1025]; 256]>,
+    fft_plan: std::sync::Arc<dyn realfft::RealToComplex<f32>>,
+    fft_scratch: Vec<Complex<f32>>,
+    /// Flat heap buffer: FFT_RING * FFT_BINS floats (~1 MB, allocated directly on heap)
+    spread_fft_outputs: Vec<f32>,
     spread_fft_outputs_index: u8,
+    spread_scratch: Vec<f32>,
     num_spread_ffts_done: u32,
     signature: DecodedSignature,
 }
 
 impl SignatureGenerator {
     fn make_signature_from_s16_16khz(s16_mono_16khz: &[i16]) -> DecodedSignature {
+        let mut planner = RealFftPlanner::<f32>::new();
+        let fft_plan = planner.plan_fft_forward(2048);
+        let fft_scratch = fft_plan.make_scratch_vec();
+
         let mut this = SignatureGenerator {
-            ring_buffer_of_samples: Box::new([0i16; 2048]),
+            ring_buffer_of_samples: vec![0i16; 2048],
             ring_buffer_of_samples_index: 0,
-            reordered_ring_buffer_of_samples: Box::new([0.0f32; 2048]),
-            complex_fft_output: Box::new([Complex::zero(); 1025]),
-            fft_outputs: Box::new([[0.0f32; 1025]; 256]),
+            reordered_ring_buffer_of_samples: vec![0.0f32; 2048],
+            complex_fft_output: vec![Complex::zero(); FFT_BINS],
+            fft_outputs: vec![0.0f32; FFT_RING * FFT_BINS],
             fft_outputs_index: 0u8,
-            fft_object: RealFftPlanner::<f32>::new(),
-            spread_fft_outputs: Box::new([[0.0f32; 1025]; 256]),
+            fft_plan,
+            fft_scratch,
+            spread_fft_outputs: vec![0.0f32; FFT_RING * FFT_BINS],
             spread_fft_outputs_index: 0u8,
+            spread_scratch: vec![0.0f32; FFT_BINS],
             num_spread_ffts_done: 0,
             signature: DecodedSignature {
                 sample_rate_hz: 16000,
@@ -218,13 +231,14 @@ impl SignatureGenerator {
                 * multiplier;
         }
 
-        let r2c = self.fft_object.plan_fft_forward(2048);
-        let _ = r2c.process(
-            &mut *self.reordered_ring_buffer_of_samples,
-            &mut *self.complex_fft_output,
+        let _ = self.fft_plan.process_with_scratch(
+            &mut self.reordered_ring_buffer_of_samples,
+            &mut self.complex_fft_output,
+            &mut self.fft_scratch,
         );
 
-        let real_fft_results = &mut self.fft_outputs[self.fft_outputs_index as usize];
+        let base = (self.fft_outputs_index as usize) * FFT_BINS;
+        let real_fft_results = &mut self.fft_outputs[base..base + FFT_BINS];
         for (result, complex) in real_fft_results
             .iter_mut()
             .zip(self.complex_fft_output.iter())
@@ -237,27 +251,27 @@ impl SignatureGenerator {
     }
 
     fn do_peak_spreading(&mut self) {
-        let real_fft_results = &self.fft_outputs[self.fft_outputs_index.wrapping_sub(1) as usize];
-        let spread_fft_results =
-            &mut self.spread_fft_outputs[self.spread_fft_outputs_index as usize];
+        let src_base = (self.fft_outputs_index.wrapping_sub(1) as usize) * FFT_BINS;
+        let dst_base = (self.spread_fft_outputs_index as usize) * FFT_BINS;
 
-        spread_fft_results.copy_from_slice(real_fft_results);
+        self.spread_scratch
+            .copy_from_slice(&self.fft_outputs[src_base..src_base + FFT_BINS]);
 
         for position in 0..=1022 {
-            spread_fft_results[position] = spread_fft_results[position]
-                .max(spread_fft_results[position + 1])
-                .max(spread_fft_results[position + 2]);
+            self.spread_scratch[position] = self.spread_scratch[position]
+                .max(self.spread_scratch[position + 1])
+                .max(self.spread_scratch[position + 2]);
         }
 
-        let spread_fft_results_copy = *spread_fft_results;
-        for position in 0..=1024 {
-            for former_fft_number in [1, 3, 6] {
-                let former_fft_output = &mut self.spread_fft_outputs[self
-                    .spread_fft_outputs_index
-                    .wrapping_sub(former_fft_number)
-                    as usize];
-                former_fft_output[position] =
-                    former_fft_output[position].max(spread_fft_results_copy[position]);
+        self.spread_fft_outputs[dst_base..dst_base + FFT_BINS]
+            .copy_from_slice(&self.spread_scratch);
+
+        for former_fft_number in [1u8, 3, 6] {
+            let f_base =
+                (self.spread_fft_outputs_index.wrapping_sub(former_fft_number) as usize) * FFT_BINS;
+            let former = &mut self.spread_fft_outputs[f_base..f_base + FFT_BINS];
+            for position in 0..FFT_BINS {
+                former[position] = former[position].max(self.spread_scratch[position]);
             }
         }
 
@@ -265,9 +279,10 @@ impl SignatureGenerator {
     }
 
     fn do_peak_recognition(&mut self) {
-        let fft_minus_46 = &self.fft_outputs[self.fft_outputs_index.wrapping_sub(46) as usize];
-        let fft_minus_49 =
-            &self.spread_fft_outputs[self.spread_fft_outputs_index.wrapping_sub(49) as usize];
+        let m46_base = (self.fft_outputs_index.wrapping_sub(46) as usize) * FFT_BINS;
+        let m49_base = (self.spread_fft_outputs_index.wrapping_sub(49) as usize) * FFT_BINS;
+        let fft_minus_46 = &self.fft_outputs[m46_base..m46_base + FFT_BINS];
+        let fft_minus_49 = &self.spread_fft_outputs[m49_base..m49_base + FFT_BINS];
 
         for bin_position in 10..=1014 {
             if fft_minus_46[bin_position] >= 1.0 / 64.0
@@ -284,13 +299,11 @@ impl SignatureGenerator {
                     for other_offset in [
                         -53, -45, 165, 172, 179, 186, 193, 200, 214, 221, 228, 235, 242, 249,
                     ] {
-                        let other_fft = &self.spread_fft_outputs[((self.spread_fft_outputs_index
-                            as i32
-                            + other_offset)
-                            & 255)
-                            as usize];
+                        let o_idx =
+                            ((self.spread_fft_outputs_index as i32 + other_offset) & 255) as usize;
+                        let o_val = self.spread_fft_outputs[o_idx * FFT_BINS + (bin_position - 1)];
                         max_neighbor_in_other_adjacent_ffts =
-                            max_neighbor_in_other_adjacent_ffts.max(other_fft[bin_position - 1]);
+                            max_neighbor_in_other_adjacent_ffts.max(o_val);
                     }
 
                     if fft_minus_46[bin_position] > max_neighbor_in_other_adjacent_ffts {
@@ -533,4 +546,33 @@ pub async fn recognize_pcm_16khz(
         genres,
         track: matched_track,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signature_runs_safely_on_256kb_stack() {
+        let handle = std::thread::Builder::new()
+            .name("low-stack-shazam-test".into())
+            .stack_size(256 * 1024)
+            .spawn(|| {
+                // 5 seconds of 16 kHz multi-tone signal
+                let mut pcm = Vec::with_capacity(16000 * 5);
+                for i in 0..(16000 * 5) {
+                    let t = i as f32 / 16000.0;
+                    let s = (2.0 * std::f32::consts::PI * 440.0 * t).sin() * 0.5
+                        + (2.0 * std::f32::consts::PI * 1200.0 * t).sin() * 0.3
+                        + (2.0 * std::f32::consts::PI * 2800.0 * t).sin() * 0.2;
+                    pcm.push((s * 16000.0) as i16);
+                }
+                let sig = SignatureGenerator::make_signature_from_s16_16khz(&pcm);
+                let uri = sig.encode_to_uri().unwrap();
+                assert!(uri.starts_with(DATA_URI_PREFIX));
+                assert!(uri.len() > 80);
+            })
+            .unwrap();
+        handle.join().unwrap();
+    }
 }
