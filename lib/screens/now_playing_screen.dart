@@ -56,6 +56,9 @@ class _NowPlayingScreenState extends State<NowPlayingScreen>
   Timer? _videoSyncTimer;
   bool _isInBackground = false;
   DateTime _lastVideoSeekAt = DateTime.fromMillisecondsSinceEpoch(0);
+  int _videoOffsetMs = 0;
+  bool _showOffsetControls = false;
+  double _lastAppliedVideoSpeed = 1.0;
 
   // Desktop Fullscreen & Cinema Mode state
   int _desktopRightTab = 0; // 0 = Lyrics, 1 = Up Next Queue
@@ -98,7 +101,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen>
     widget.player.addListener(_onPlayerStateChanged);
     _checkFetchLyrics(widget.player.currentTrack);
     _videoSyncTimer = Timer.periodic(
-      const Duration(milliseconds: 500),
+      const Duration(milliseconds: 300),
       (_) => _syncVideoWithPlayer(),
     );
   }
@@ -152,11 +155,18 @@ class _NowPlayingScreenState extends State<NowPlayingScreen>
     }
   }
 
-  Duration _clampedVideoPos(VideoPlayerController vc, Duration audioPos) {
+  Duration _clampedVideoPos(VideoPlayerController vc, Duration audioPos, {int leadMs = 0}) {
     final vDurMs = vc.value.duration.inMilliseconds;
-    if (vDurMs <= 0) return audioPos;
-    final targetMs = audioPos.inMilliseconds % vDurMs;
+    final rawMs = (audioPos.inMilliseconds + _videoOffsetMs + leadMs).clamp(0, 36000000);
+    if (vDurMs <= 0) return Duration(milliseconds: rawMs);
+    final targetMs = rawMs % vDurMs;
     return Duration(milliseconds: targetMs.clamp(0, vDurMs));
+  }
+
+  void _setVideoSpeedSafe(VideoPlayerController vc, double speed) {
+    if ((speed - _lastAppliedVideoSpeed).abs() < 0.02) return;
+    _lastAppliedVideoSpeed = speed;
+    vc.setPlaybackSpeed(speed).catchError((_) {});
   }
 
   void _onPlayerStateChanged() {
@@ -167,6 +177,9 @@ class _NowPlayingScreenState extends State<NowPlayingScreen>
       _disposeVideoController();
       _loadedVideoTrackId = null;
       _videoError = null;
+      _videoOffsetMs = 0;
+      _showOffsetControls = false;
+      _lastAppliedVideoSpeed = 1.0;
       if (_showVideo) {
         _loadVideoForTrack(track);
       }
@@ -185,18 +198,38 @@ class _NowPlayingScreenState extends State<NowPlayingScreen>
       return;
     }
 
+    final shouldPlay = widget.player.isPlaying;
+    final baseSpeed = widget.player.playbackSpeed;
     final audioPos = widget.player.positionNotifier.value;
     final targetPos = _clampedVideoPos(vc, audioPos);
-    final driftMs = (vc.value.position.inMilliseconds - targetPos.inMilliseconds).abs();
+    // Positive signedDriftMs => video is BEHIND audio; negative => video is AHEAD of audio
+    final signedDriftMs = targetPos.inMilliseconds - vc.value.position.inMilliseconds;
+    final absDriftMs = signedDriftMs.abs();
     final now = DateTime.now();
 
     if (forceSeek ||
-        (driftMs > 650 && now.difference(_lastVideoSeekAt).inMilliseconds > 1200)) {
+        (absDriftMs > 2200 && now.difference(_lastVideoSeekAt).inMilliseconds > 1400)) {
       _lastVideoSeekAt = now;
-      vc.seekTo(targetPos);
+      _setVideoSpeedSafe(vc, baseSpeed);
+      final lead = shouldPlay ? 350 : 0;
+      vc.seekTo(_clampedVideoPos(vc, audioPos, leadMs: lead));
+    } else if (shouldPlay && !vc.value.isBuffering) {
+      // Smooth PLL micro-speed adjustment eliminates 120ms..2200ms drift without HLS seek stutter
+      if (absDriftMs <= 120) {
+        _setVideoSpeedSafe(vc, baseSpeed);
+      } else if (signedDriftMs > 0) {
+        // Video is behind -> speed up gently to catch up
+        final boost = (signedDriftMs / 1800.0).clamp(0.08, 0.35);
+        _setVideoSpeedSafe(vc, (baseSpeed + boost).clamp(0.5, 1.75));
+      } else {
+        // Video is ahead -> slow down gently so audio catches up
+        final slow = (absDriftMs / 1800.0).clamp(0.08, 0.28);
+        _setVideoSpeedSafe(vc, (baseSpeed - slow).clamp(0.5, 1.5));
+      }
+    } else {
+      _setVideoSpeedSafe(vc, baseSpeed);
     }
 
-    final shouldPlay = widget.player.isPlaying;
     if (shouldPlay && !vc.value.isPlaying) {
       vc.play();
     } else if (!shouldPlay && vc.value.isPlaying) {
@@ -263,7 +296,10 @@ class _NowPlayingScreenState extends State<NowPlayingScreen>
       // Mute video so PlayerController remains the single uninterrupted audio source
       await ctrl.setVolume(0.0);
       await ctrl.setLooping(true);
-      await ctrl.seekTo(_clampedVideoPos(ctrl, widget.player.positionNotifier.value));
+      _lastAppliedVideoSpeed = widget.player.playbackSpeed;
+      await ctrl.setPlaybackSpeed(_lastAppliedVideoSpeed).catchError((_) {});
+      final startLead = widget.player.isPlaying ? 450 : 0;
+      await ctrl.seekTo(_clampedVideoPos(ctrl, widget.player.positionNotifier.value, leadMs: startLead));
       if (_showVideo && !_isInBackground && widget.player.isPlaying) {
         await ctrl.play();
       }
@@ -1530,29 +1566,96 @@ class _NowPlayingScreenState extends State<NowPlayingScreen>
                 ),
               Padding(
                 padding: const EdgeInsets.all(10),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: Colors.black.withValues(alpha: 0.65),
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(color: Colors.white.withValues(alpha: 0.16)),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(LucideIcons.clapperboard, color: accent, size: 12),
-                      const SizedBox(width: 5),
-                      Text(
-                        'VIDEO',
-                        style: TextStyle(
-                          color: text,
-                          fontSize: 10,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: 0.8,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (_showOffsetControls) ...[
+                      GestureDetector(
+                        onTap: () {
+                          setState(() => _videoOffsetMs -= 500);
+                          _syncVideoWithPlayer(forceSeek: true);
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: Colors.black.withValues(alpha: 0.72),
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(color: Colors.white.withValues(alpha: 0.18)),
+                          ),
+                          child: Text(
+                            '-0.5s',
+                            style: TextStyle(color: text, fontSize: 10.5, fontWeight: FontWeight.w700),
+                          ),
                         ),
                       ),
+                      const SizedBox(width: 4),
+                      GestureDetector(
+                        onTap: () {
+                          setState(() => _videoOffsetMs = 0);
+                          _syncVideoWithPlayer(forceSeek: true);
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: Colors.black.withValues(alpha: 0.72),
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(color: accent.withValues(alpha: 0.45)),
+                          ),
+                          child: Text(
+                            '${_videoOffsetMs >= 0 ? '+' : ''}${(_videoOffsetMs / 1000).toStringAsFixed(1)}s',
+                            style: TextStyle(color: accent, fontSize: 10.5, fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      GestureDetector(
+                        onTap: () {
+                          setState(() => _videoOffsetMs += 500);
+                          _syncVideoWithPlayer(forceSeek: true);
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: Colors.black.withValues(alpha: 0.72),
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(color: Colors.white.withValues(alpha: 0.18)),
+                          ),
+                          child: Text(
+                            '+0.5s',
+                            style: TextStyle(color: text, fontSize: 10.5, fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
                     ],
-                  ),
+                    GestureDetector(
+                      onTap: () => setState(() => _showOffsetControls = !_showOffsetControls),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.65),
+                          borderRadius: BorderRadius.circular(20),
+                          border: Border.all(color: Colors.white.withValues(alpha: 0.16)),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(LucideIcons.clapperboard, color: accent, size: 12),
+                            const SizedBox(width: 5),
+                            Text(
+                              'SYNC',
+                              style: TextStyle(
+                                color: text,
+                                fontSize: 10,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: 0.8,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ],
