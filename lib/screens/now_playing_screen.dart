@@ -7,6 +7,7 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:video_player/video_player.dart';
 
 import '../core/rust_bridge.dart';
 import '../models/models.dart';
@@ -19,7 +20,6 @@ import '../widgets/glass_widgets.dart';
 import '../widgets/queue_sheet.dart';
 import '../widgets/sleep_timer_sheet.dart';
 import 'artist_profile_screen.dart';
-import 'music_video_screen.dart';
 
 class NowPlayingScreen extends StatefulWidget {
   final ThemeController theme;
@@ -37,13 +37,25 @@ class NowPlayingScreen extends StatefulWidget {
   State<NowPlayingScreen> createState() => _NowPlayingScreenState();
 }
 
-class _NowPlayingScreenState extends State<NowPlayingScreen> {
+class _NowPlayingScreenState extends State<NowPlayingScreen>
+    with WidgetsBindingObserver {
   bool _showLyrics = false;
   LyricsData? _lyrics;
   bool _loadingLyrics = false;
   String? _loadedLyricsTrackId;
   final ScrollController _lyricsScrollController = ScrollController();
   final ValueNotifier<int> _activeLyricIndexNotifier = ValueNotifier<int>(-1);
+
+  // Inline Spotify-style synced music video state (muted visual layer synced to PlayerController)
+  bool _showVideo = false;
+  bool _loadingVideo = false;
+  String? _videoError;
+  String? _loadedVideoTrackId;
+  int _videoLoadSeq = 0;
+  VideoPlayerController? _videoController;
+  Timer? _videoSyncTimer;
+  bool _isInBackground = false;
+  DateTime _lastVideoSeekAt = DateTime.fromMillisecondsSinceEpoch(0);
 
   // Desktop Fullscreen & Cinema Mode state
   int _desktopRightTab = 0; // 0 = Lyrics, 1 = Up Next Queue
@@ -82,21 +94,206 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    widget.player.addListener(_onPlayerStateChanged);
     _checkFetchLyrics(widget.player.currentTrack);
+    _videoSyncTimer = Timer.periodic(
+      const Duration(milliseconds: 500),
+      (_) => _syncVideoWithPlayer(),
+    );
   }
 
   @override
   void didUpdateWidget(covariant NowPlayingScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.player != widget.player) {
+      oldWidget.player.removeListener(_onPlayerStateChanged);
+      widget.player.addListener(_onPlayerStateChanged);
+    }
     _checkFetchLyrics(widget.player.currentTrack);
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.hidden) {
+      _isInBackground = true;
+      // Pause only the visual decoder; PlayerController keeps audio playing seamlessly
+      final vc = _videoController;
+      if (vc != null && vc.value.isInitialized && vc.value.isPlaying) {
+        vc.pause();
+      }
+    } else if (state == AppLifecycleState.resumed) {
+      _isInBackground = false;
+      if (_showVideo) {
+        _syncVideoWithPlayer(forceSeek: true);
+      }
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    widget.player.removeListener(_onPlayerStateChanged);
+    _videoSyncTimer?.cancel();
+    _disposeVideoController();
     _cinemaIdleTimer?.cancel();
     _lyricsScrollController.dispose();
     _activeLyricIndexNotifier.dispose();
     super.dispose();
+  }
+
+  void _disposeVideoController() {
+    final vc = _videoController;
+    _videoController = null;
+    if (vc != null) {
+      vc.dispose();
+    }
+  }
+
+  Duration _clampedVideoPos(VideoPlayerController vc, Duration audioPos) {
+    final vDurMs = vc.value.duration.inMilliseconds;
+    if (vDurMs <= 0) return audioPos;
+    final targetMs = audioPos.inMilliseconds % vDurMs;
+    return Duration(milliseconds: targetMs.clamp(0, vDurMs));
+  }
+
+  void _onPlayerStateChanged() {
+    if (!mounted) return;
+    final track = widget.player.currentTrack;
+    if (track != null && _loadedVideoTrackId != null && _loadedVideoTrackId != track.id) {
+      // Track changed: release old video; if user is in video mode, auto-load the new song's video
+      _disposeVideoController();
+      _loadedVideoTrackId = null;
+      _videoError = null;
+      if (_showVideo) {
+        _loadVideoForTrack(track);
+      }
+    }
+    _syncVideoWithPlayer();
+  }
+
+  void _syncVideoWithPlayer({bool forceSeek = false}) {
+    final vc = _videoController;
+    if (vc == null || !vc.value.isInitialized) return;
+
+    if (!_showVideo || _isInBackground) {
+      if (vc.value.isPlaying) {
+        vc.pause();
+      }
+      return;
+    }
+
+    final audioPos = widget.player.positionNotifier.value;
+    final targetPos = _clampedVideoPos(vc, audioPos);
+    final driftMs = (vc.value.position.inMilliseconds - targetPos.inMilliseconds).abs();
+    final now = DateTime.now();
+
+    if (forceSeek ||
+        (driftMs > 650 && now.difference(_lastVideoSeekAt).inMilliseconds > 1200)) {
+      _lastVideoSeekAt = now;
+      vc.seekTo(targetPos);
+    }
+
+    final shouldPlay = widget.player.isPlaying;
+    if (shouldPlay && !vc.value.isPlaying) {
+      vc.play();
+    } else if (!shouldPlay && vc.value.isPlaying) {
+      vc.pause();
+    }
+  }
+
+  Future<void> _toggleVideoMode(Track track) async {
+    if (_showVideo) {
+      // Switch back to cover seamlessly (keep controller warm for instant toggle back)
+      setState(() {
+        _showVideo = false;
+        _videoError = null;
+      });
+      _videoController?.pause();
+      return;
+    }
+
+    setState(() {
+      _showVideo = true;
+      _showLyrics = false;
+      _videoError = null;
+    });
+
+    // If video for this track is already loaded, resume instantly synced to audio!
+    if (_loadedVideoTrackId == track.id &&
+        _videoController != null &&
+        _videoController!.value.isInitialized) {
+      _syncVideoWithPlayer(forceSeek: true);
+      return;
+    }
+
+    await _loadVideoForTrack(track);
+  }
+
+  Future<void> _loadVideoForTrack(Track track) async {
+    final seq = ++_videoLoadSeq;
+    setState(() {
+      _loadingVideo = true;
+      _videoError = null;
+      _loadedVideoTrackId = track.id;
+    });
+
+    try {
+      final stream = await RustEngine.instance.resolveMusicVideo(
+        track.title,
+        track.artist,
+        track.id,
+      );
+      if (!mounted || seq != _videoLoadSeq) return;
+
+      final ctrl = VideoPlayerController.networkUrl(
+        Uri.parse(stream.url),
+        httpHeaders: stream.headers,
+        formatHint: stream.isHls ? VideoFormat.hls : null,
+      );
+      await ctrl.initialize();
+      if (!mounted || seq != _videoLoadSeq) {
+        await ctrl.dispose();
+        return;
+      }
+
+      // Mute video so PlayerController remains the single uninterrupted audio source
+      await ctrl.setVolume(0.0);
+      await ctrl.setLooping(true);
+      await ctrl.seekTo(_clampedVideoPos(ctrl, widget.player.positionNotifier.value));
+      if (_showVideo && !_isInBackground && widget.player.isPlaying) {
+        await ctrl.play();
+      }
+
+      _disposeVideoController();
+      if (!mounted || seq != _videoLoadSeq) {
+        await ctrl.dispose();
+        return;
+      }
+
+      setState(() {
+        _videoController = ctrl;
+        _loadingVideo = false;
+      });
+    } catch (e) {
+      if (!mounted || seq != _videoLoadSeq) return;
+      setState(() {
+        _loadingVideo = false;
+        _showVideo = false;
+        _videoError = 'No se encontró video para esta canción';
+      });
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(_videoError!),
+            behavior: SnackBarBehavior.floating,
+            duration: const Duration(seconds: 2),
+          ),
+        );
+      }
+    }
   }
 
   void _checkFetchLyrics(Track? track) {
@@ -261,31 +458,24 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                       ),
                       const Spacer(),
 
-                      // Center: Animated Switcher between Cover Art and Synced Lyrics
+                      // Center: Animated Switcher between Cover Art, Synced Video, and Lyrics
                       AnimatedSwitcher(
                         duration: const Duration(milliseconds: 350),
                         switchInCurve: Curves.easeOutCubic,
                         switchOutCurve: Curves.easeInCubic,
                         child: _showLyrics
                             ? _buildLyricsView(track, text, sub, accent)
-                            : _buildCoverView(track, text, sub, accent),
+                            : (_showVideo &&
+                                    _videoController != null &&
+                                    _videoController!.value.isInitialized)
+                                ? _buildInlineVideoView(track, text, sub, accent)
+                                : _buildCoverView(track, text, sub, accent),
                       ),
 
                       const SizedBox(height: 14),
-                      // Switch to Music Video pill button
+                      // Spotify-style seamless "Cambiar a video" / "Cambiar a audio" pill
                       GestureDetector(
-                        onTap: () {
-                          Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                              builder: (_) => MusicVideoScreen(
-                                track: track,
-                                theme: widget.theme,
-                                player: widget.player,
-                              ),
-                            ),
-                          );
-                        },
+                        onTap: _loadingVideo ? null : () => _toggleVideoMode(track),
                         child: GlassContainer(
                           theme: widget.theme,
                           radiusOverride: 99,
@@ -293,10 +483,26 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Icon(LucideIcons.clapperboard, color: accent, size: 15),
+                              if (_loadingVideo)
+                                SizedBox(
+                                  width: 14,
+                                  height: 14,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: accent,
+                                  ),
+                                )
+                              else
+                                Icon(
+                                  _showVideo ? LucideIcons.music : LucideIcons.clapperboard,
+                                  color: accent,
+                                  size: 15,
+                                ),
                               const SizedBox(width: 7),
                               Text(
-                                'Ver video musical',
+                                _loadingVideo
+                                    ? 'Cargando video...'
+                                    : (_showVideo ? 'Cambiar a audio' : 'Cambiar a video'),
                                 style: TextStyle(
                                   color: text,
                                   fontSize: 12.5,
@@ -417,7 +623,15 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                                   value: posMs.toDouble(),
                                   min: 0,
                                   max: totalMs.toDouble(),
-                                  onChanged: (v) => widget.player.seekTo(Duration(milliseconds: v.round())),
+                                  onChanged: (v) {
+                                    final target = Duration(milliseconds: v.round());
+                                    widget.player.seekTo(target);
+                                    final vc = _videoController;
+                                    if (_showVideo && vc != null && vc.value.isInitialized) {
+                                      _lastVideoSeekAt = DateTime.now();
+                                      vc.seekTo(_clampedVideoPos(vc, target));
+                                    }
+                                  },
                                 ),
                               ),
                               const SizedBox(height: 6),
@@ -705,30 +919,106 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                               child: Column(
                                 mainAxisAlignment: MainAxisAlignment.center,
                                 children: [
-                                  Container(
-                                    width: coverSize,
-                                    height: coverSize,
-                                    decoration: BoxDecoration(
-                                      borderRadius: BorderRadius.circular(20),
-                                      boxShadow: [
-                                        BoxShadow(
-                                          color: Colors.black.withValues(alpha: 0.48),
-                                          blurRadius: 36,
-                                          offset: const Offset(0, 18),
-                                        ),
-                                      ],
-                                    ),
-                                    child: ClipRRect(
-                                      borderRadius: BorderRadius.circular(20),
-                                      child: TrackArtwork(
-                                        track: track,
-                                        size: coverSize,
-                                        radius: 20,
-                                        theme: widget.theme,
+                                  AnimatedSwitcher(
+                                    duration: const Duration(milliseconds: 320),
+                                    child: (_showVideo &&
+                                            _videoController != null &&
+                                            _videoController!.value.isInitialized)
+                                        ? Container(
+                                            key: ValueKey('desktop-video-${track.id}'),
+                                            width: 440,
+                                            decoration: BoxDecoration(
+                                              borderRadius: BorderRadius.circular(20),
+                                              color: Colors.black,
+                                              boxShadow: [
+                                                BoxShadow(
+                                                  color: Colors.black.withValues(alpha: 0.55),
+                                                  blurRadius: 36,
+                                                  offset: const Offset(0, 18),
+                                                ),
+                                              ],
+                                            ),
+                                            child: ClipRRect(
+                                              borderRadius: BorderRadius.circular(20),
+                                              child: AspectRatio(
+                                                aspectRatio: _videoController!.value.aspectRatio > 0
+                                                    ? _videoController!.value.aspectRatio
+                                                    : 16 / 9,
+                                                child: VideoPlayer(_videoController!),
+                                              ),
+                                            ),
+                                          )
+                                        : Container(
+                                            key: ValueKey('desktop-cover-${track.id}'),
+                                            width: coverSize,
+                                            height: coverSize,
+                                            decoration: BoxDecoration(
+                                              borderRadius: BorderRadius.circular(20),
+                                              boxShadow: [
+                                                BoxShadow(
+                                                  color: Colors.black.withValues(alpha: 0.48),
+                                                  blurRadius: 36,
+                                                  offset: const Offset(0, 18),
+                                                ),
+                                              ],
+                                            ),
+                                            child: ClipRRect(
+                                              borderRadius: BorderRadius.circular(20),
+                                              child: TrackArtwork(
+                                                track: track,
+                                                size: coverSize,
+                                                radius: 20,
+                                                theme: widget.theme,
+                                              ),
+                                            ),
+                                          ),
+                                  ),
+                                  const SizedBox(height: 14),
+                                  GestureDetector(
+                                    onTap: _loadingVideo ? null : () => _toggleVideoMode(track),
+                                    child: GlassContainer(
+                                      theme: widget.theme,
+                                      radiusOverride: 99,
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 14, vertical: 7),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          if (_loadingVideo)
+                                            SizedBox(
+                                              width: 14,
+                                              height: 14,
+                                              child: CircularProgressIndicator(
+                                                strokeWidth: 2,
+                                                color: accent,
+                                              ),
+                                            )
+                                          else
+                                            Icon(
+                                              _showVideo
+                                                  ? LucideIcons.music
+                                                  : LucideIcons.clapperboard,
+                                              color: accent,
+                                              size: 15,
+                                            ),
+                                          const SizedBox(width: 7),
+                                          Text(
+                                            _loadingVideo
+                                                ? 'Cargando video...'
+                                                : (_showVideo
+                                                    ? 'Cambiar a audio'
+                                                    : 'Cambiar a video'),
+                                            style: TextStyle(
+                                              color: text,
+                                              fontSize: 12.5,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                        ],
                                       ),
                                     ),
                                   ),
-                                  const SizedBox(height: 22),
+                                  const SizedBox(height: 16),
 
                                   // Title + Artist + Like
                                   Row(
@@ -956,20 +1246,13 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                                                 ),
                                               ),
                                               IconButton(
-                                                tooltip: 'Ver video musical',
-                                                onPressed: () {
-                                                  Navigator.push(
-                                                    context,
-                                                    MaterialPageRoute(
-                                                      builder: (_) => MusicVideoScreen(
-                                                        track: track,
-                                                        theme: widget.theme,
-                                                        player: widget.player,
-                                                      ),
-                                                    ),
-                                                  );
-                                                },
-                                                icon: Icon(LucideIcons.clapperboard, color: accent, size: 18),
+                                                tooltip: _showVideo ? 'Cambiar a audio' : 'Cambiar a video',
+                                                onPressed: _loadingVideo ? null : () => _toggleVideoMode(track),
+                                                icon: Icon(
+                                                  _showVideo ? LucideIcons.music : LucideIcons.clapperboard,
+                                                  color: _showVideo ? accent : sub,
+                                                  size: 18,
+                                                ),
                                               ),
                                               IconButton(
                                                 tooltip: 'Audio FX',
@@ -1199,6 +1482,80 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildInlineVideoView(Track track, Color text, Color sub, Color accent) {
+    final vc = _videoController!;
+    final width = MediaQuery.of(context).size.width - 28;
+    final radius = widget.theme.config.cornerRadius + 4;
+    final aspect = vc.value.aspectRatio > 0 ? vc.value.aspectRatio : (16 / 9);
+
+    return GestureDetector(
+      key: ValueKey('inline-video-${track.id}'),
+      onTap: widget.player.togglePlayPause,
+      child: Container(
+        width: width,
+        decoration: BoxDecoration(
+          color: Colors.black,
+          borderRadius: BorderRadius.circular(radius),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.52),
+              blurRadius: 34,
+              offset: const Offset(0, 18),
+            ),
+          ],
+        ),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(radius),
+          child: Stack(
+            alignment: Alignment.bottomRight,
+            children: [
+              AspectRatio(
+                aspectRatio: aspect,
+                child: VideoPlayer(vc),
+              ),
+              if (vc.value.isBuffering)
+                Positioned.fill(
+                  child: Container(
+                    color: Colors.black26,
+                    child: Center(
+                      child: CircularProgressIndicator(color: accent, strokeWidth: 2.5),
+                    ),
+                  ),
+                ),
+              Padding(
+                padding: const EdgeInsets.all(10),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: 0.65),
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(color: Colors.white.withValues(alpha: 0.16)),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(LucideIcons.clapperboard, color: accent, size: 12),
+                      const SizedBox(width: 5),
+                      Text(
+                        'VIDEO',
+                        style: TextStyle(
+                          color: text,
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 0.8,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
