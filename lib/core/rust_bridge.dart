@@ -21,6 +21,9 @@ typedef _Str1Dart = Pointer<Utf8> Function(Pointer<Utf8>);
 typedef _Str2Native = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>);
 typedef _Str2Dart = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>);
 
+typedef _Str3Native = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>);
+typedef _Str3Dart = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>);
+
 typedef _StrIntNative = Pointer<Utf8> Function(Pointer<Utf8>, Int32);
 typedef _StrIntDart = Pointer<Utf8> Function(Pointer<Utf8>, int);
 
@@ -470,5 +473,27 @@ class RustEngine {
       }
     });
     return ShazamMatch.fromJson(_unwrapResponse(raw) as Map<String, dynamic>);
+  }
+
+  Future<MusicVideoStream> resolveMusicVideo(
+    String title,
+    String artist,
+    String fallbackVideoId,
+  ) async {
+    final raw = await Isolate.run(() {
+      final lib = _openLibrary();
+      final fn = lib.lookupFunction<_Str3Native, _Str3Dart>('spohrdz_resolve_music_video');
+      final p1 = title.toNativeUtf8();
+      final p2 = artist.toNativeUtf8();
+      final p3 = fallbackVideoId.toNativeUtf8();
+      try {
+        return _consumeCString(lib, fn(p1, p2, p3));
+      } finally {
+        calloc.free(p1);
+        calloc.free(p2);
+        calloc.free(p3);
+      }
+    });
+    return MusicVideoStream.fromJson(_unwrapResponse(raw) as Map<String, dynamic>);
   }
 }

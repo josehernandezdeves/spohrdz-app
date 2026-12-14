@@ -19,6 +19,7 @@ import '../widgets/glass_widgets.dart';
 import '../widgets/queue_sheet.dart';
 import '../widgets/sleep_timer_sheet.dart';
 import 'artist_profile_screen.dart';
+import 'music_video_screen.dart';
 
 class NowPlayingScreen extends StatefulWidget {
   final ThemeController theme;
@@ -268,6 +269,43 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                         child: _showLyrics
                             ? _buildLyricsView(track, text, sub, accent)
                             : _buildCoverView(track, text, sub, accent),
+                      ),
+
+                      const SizedBox(height: 14),
+                      // Switch to Music Video pill button
+                      GestureDetector(
+                        onTap: () {
+                          Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => MusicVideoScreen(
+                                track: track,
+                                theme: widget.theme,
+                                player: widget.player,
+                              ),
+                            ),
+                          );
+                        },
+                        child: GlassContainer(
+                          theme: widget.theme,
+                          radiusOverride: 99,
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(LucideIcons.clapperboard, color: accent, size: 15),
+                              const SizedBox(width: 7),
+                              Text(
+                                'Ver video musical',
+                                style: TextStyle(
+                                  color: text,
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                       ),
 
                       const Spacer(),
@@ -916,6 +954,22 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                                                     onChanged: (v) => widget.player.setVolume(v),
                                                   ),
                                                 ),
+                                              ),
+                                              IconButton(
+                                                tooltip: 'Ver video musical',
+                                                onPressed: () {
+                                                  Navigator.push(
+                                                    context,
+                                                    MaterialPageRoute(
+                                                      builder: (_) => MusicVideoScreen(
+                                                        track: track,
+                                                        theme: widget.theme,
+                                                        player: widget.player,
+                                                      ),
+                                                    ),
+                                                  );
+                                                },
+                                                icon: Icon(LucideIcons.clapperboard, color: accent, size: 18),
                                               ),
                                               IconButton(
                                                 tooltip: 'Audio FX',

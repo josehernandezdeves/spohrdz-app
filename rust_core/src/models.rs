@@ -108,3 +108,13 @@ impl<T: Serialize> ApiResponse<T> {
         .unwrap_or_else(|_| r#"{"ok":false,"error":"serialization_error"}"#.to_string())
     }
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MusicVideoStream {
+    pub video_id: String,
+    pub title: String,
+    pub channel: String,
+    pub url: String,
+    pub is_hls: bool,
+    pub headers: std::collections::HashMap<String, String>,
+}

@@ -3,7 +3,9 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 
 use crate::metadata;
-use crate::models::{StreamInfo, Track};
+use crate::models::{MusicVideoStream, StreamInfo, Track};
+
+const YT_SEARCH_URL: &str = "https://www.youtube.com/youtubei/v1/search?prettyPrint=false";
 
 const YTM_SEARCH_URL: &str = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false";
 const YTM_NEXT_URL: &str = "https://music.youtube.com/youtubei/v1/next?prettyPrint=false";
@@ -911,4 +913,318 @@ fn parse_panel_video(item: &Value, fallback_genres: &[String]) -> Option<Track> 
         play_count: 0,
         last_played_at: None,
     })
+}
+
+fn extract_yt_video_renderers(val: &Value, out: &mut Vec<(String, String, String, i64)>) {
+    match val {
+        Value::Object(map) => {
+            if let Some(vr) = map.get("videoRenderer") {
+                let vid = vr.get("videoId").and_then(|v| v.as_str()).unwrap_or("").trim();
+                if !vid.is_empty() {
+                    let title: String = vr
+                        .pointer("/title/runs")
+                        .and_then(|v| v.as_array())
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|r| r.get("text").and_then(|t| t.as_str()))
+                                .collect::<Vec<_>>()
+                                .join("")
+                        })
+                        .unwrap_or_default();
+                    let channel: String = vr
+                        .pointer("/ownerText/runs/0/text")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let dur_str = vr
+                        .pointer("/lengthText/simpleText")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let dur = parse_duration_text(dur_str);
+                    out.push((vid.to_string(), title, channel, dur));
+                }
+            }
+            for v in map.values() {
+                extract_yt_video_renderers(v, out);
+            }
+        }
+        Value::Array(arr) => {
+            for v in arr {
+                extract_yt_video_renderers(v, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+async fn find_best_music_video(
+    client: &reqwest::Client,
+    title: &str,
+    artist: &str,
+    fallback_id: &str,
+) -> (String, String, String) {
+    let query = format!("{} {} official music video", artist.trim(), title.trim());
+    let body = json!({
+        "context": {
+            "client": {
+                "clientName": "WEB",
+                "clientVersion": "2.20260708.00.00",
+                "hl": "es",
+                "gl": "US"
+            }
+        },
+        "query": query,
+        "params": "EgIQAQ%3D%3D"
+    });
+
+    let resp = match client
+        .post(YT_SEARCH_URL)
+        .header(
+            "User-Agent",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        )
+        .json(&body)
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(_) => return (fallback_id.to_string(), title.to_string(), artist.to_string()),
+    };
+
+    let Ok(root) = resp.json::<Value>().await else {
+        return (fallback_id.to_string(), title.to_string(), artist.to_string());
+    };
+
+    let mut items = Vec::new();
+    extract_yt_video_renderers(&root, &mut items);
+    if items.is_empty() {
+        return (fallback_id.to_string(), title.to_string(), artist.to_string());
+    }
+
+    let artist_low = artist.to_lowercase();
+    let title_low = title.to_lowercase();
+    let mut best_score = i32::MIN;
+    let mut best = (fallback_id.to_string(), title.to_string(), artist.to_string());
+
+    for (vid, vtitle, vch, dur) in items.into_iter().take(10) {
+        let vt = vtitle.to_lowercase();
+        let vc = vch.to_lowercase();
+        let mut sc: i32 = 100;
+
+        if vt.contains("official music video") || vt.contains("official video") || vt.contains("video oficial") || vt.contains("video musical") {
+            sc += 55;
+        } else if vt.contains("m/v") || vt.contains("(mv)") || vt.contains("[mv]") || vt.contains("videoclip") {
+            sc += 45;
+        }
+        if vc.contains("vevo") || (!artist_low.is_empty() && vc.contains(&artist_low)) {
+            sc += 25;
+        }
+        if !title_low.is_empty() && vt.contains(&title_low) {
+            sc += 20;
+        }
+
+        for bad in ["lyric", "letra", "karaoke", "reaction", "reacción", "cover", "audio", "slowed", "reverb", "8d", "remix", "instrumental", "tutorial"] {
+            if vt.contains(bad) && !title_low.contains(bad) {
+                sc -= 45;
+            }
+        }
+        if vt.contains("live") || vt.contains("en vivo") || vt.contains("concert") {
+            sc -= 20;
+        }
+        if dur >= 90 && dur <= 600 {
+            sc += 20;
+        } else if dur > 0 && (dur < 60 || dur > 900) {
+            sc -= 60;
+        }
+
+        if sc > best_score {
+            best_score = sc;
+            best = (vid, vtitle, vch);
+        }
+    }
+
+    best
+}
+
+async fn verify_hls_manifest(client: &reqwest::Client, url: &str, user_agent: &str) -> bool {
+    if let Ok(resp) = client
+        .get(url)
+        .header("User-Agent", user_agent)
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            if let Ok(text) = resp.text().await {
+                return text.contains("#EXTM3U");
+            }
+        }
+    }
+    false
+}
+
+async fn resolve_video_stream_for_id(
+    client: &reqwest::Client,
+    video_id: &str,
+    title: &str,
+    channel: &str,
+) -> Result<MusicVideoStream> {
+    let clients = [
+        InnerTubeClientProfile {
+            name: "IOS_PRODUCER",
+            version: "0.147.945",
+            client_id: "92",
+            user_agent: "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+            os_name: Some("iPhone"),
+            os_version: Some("18.3.2.22D82"),
+            device_make: Some("Apple"),
+            device_model: Some("iPhone16,2"),
+            android_sdk: None,
+        },
+        InnerTubeClientProfile {
+            name: "VISIONOS",
+            version: "1.02",
+            client_id: "101",
+            user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+            os_name: Some("visionOS"),
+            os_version: Some("26.5.23O471"),
+            device_make: Some("Apple"),
+            device_model: Some("RealityDevice17,1"),
+            android_sdk: None,
+        },
+        InnerTubeClientProfile {
+            name: "ANDROID",
+            version: "20.10.38",
+            client_id: "3",
+            user_agent: "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip",
+            os_name: Some("Android"),
+            os_version: Some("14"),
+            device_make: None,
+            device_model: None,
+            android_sdk: Some(34),
+        },
+    ];
+
+    let mut last_err = String::from("No se encontró un stream de video reproducible");
+
+    for profile in clients {
+        let visitor_data =
+            fetch_visitor_data(client, profile.name, profile.version, profile.user_agent).await;
+
+        let mut client_obj = json!({
+            "clientName": profile.name,
+            "clientVersion": profile.version,
+            "userAgent": profile.user_agent,
+            "hl": "es",
+            "gl": "US"
+        });
+        if !visitor_data.is_empty() {
+            client_obj["visitorData"] = json!(visitor_data);
+        }
+        if let Some(os) = profile.os_name {
+            client_obj["osName"] = json!(os);
+        }
+        if let Some(ver) = profile.os_version {
+            client_obj["osVersion"] = json!(ver);
+        }
+        if let Some(make) = profile.device_make {
+            client_obj["deviceMake"] = json!(make);
+        }
+        if let Some(model) = profile.device_model {
+            client_obj["deviceModel"] = json!(model);
+        }
+        if let Some(sdk) = profile.android_sdk {
+            client_obj["androidSdkVersion"] = json!(sdk);
+        }
+
+        let payload = json!({
+            "videoId": video_id,
+            "contentCheckOk": true,
+            "racyCheckOk": true,
+            "context": { "client": client_obj }
+        });
+
+        let mut req = client
+            .post(YT_PLAYER_URL)
+            .header("User-Agent", profile.user_agent)
+            .header("Content-Type", "application/json")
+            .header("X-YouTube-Client-Name", profile.client_id)
+            .header("X-YouTube-Client-Version", profile.version);
+        if !visitor_data.is_empty() {
+            req = req.header("X-Goog-Visitor-Id", &visitor_data);
+        }
+
+        let Ok(resp) = req.json(&payload).send().await else {
+            continue;
+        };
+        let Ok(root) = resp.json::<Value>().await else {
+            continue;
+        };
+
+        let mut headers = HashMap::new();
+        headers.insert("User-Agent".to_string(), profile.user_agent.to_string());
+
+        // 1. Prefer verified HLS manifest (muxed H.264 video + AAC audio, adaptive quality, exempt from 403)
+        if let Some(hls) = root
+            .pointer("/streamingData/hlsManifestUrl")
+            .and_then(|v| v.as_str())
+        {
+            if !hls.is_empty() && verify_hls_manifest(client, hls, profile.user_agent).await {
+                return Ok(MusicVideoStream {
+                    video_id: video_id.to_string(),
+                    title: title.to_string(),
+                    channel: channel.to_string(),
+                    url: hls.to_string(),
+                    is_hls: true,
+                    headers,
+                });
+            }
+        }
+
+        // 2. Fallback: progressive muxed MP4 formats (itag 18/22)
+        if let Some(formats) = root.pointer("/streamingData/formats").and_then(|v| v.as_array()) {
+            for fmt in formats {
+                let mime = fmt.get("mimeType").and_then(|v| v.as_str()).unwrap_or("");
+                if let Some(url) = fmt.get("url").and_then(|v| v.as_str()) {
+                    if !url.is_empty()
+                        && mime.contains("video/mp4")
+                        && verify_stream_url(client, url, profile.user_agent).await
+                    {
+                        return Ok(MusicVideoStream {
+                            video_id: video_id.to_string(),
+                            title: title.to_string(),
+                            channel: channel.to_string(),
+                            url: url.to_string(),
+                            is_hls: false,
+                            headers,
+                        });
+                    }
+                }
+            }
+        }
+
+        if let Some(reason) = root.pointer("/playabilityStatus/reason").and_then(|v| v.as_str()) {
+            last_err = format!("{}: {}", profile.name, reason);
+        }
+    }
+
+    Err(anyhow!(last_err))
+}
+
+/// Finds the official music video on YouTube for a track and resolves a verified
+/// HLS or MP4 video+audio stream ready for in-app playback.
+pub async fn resolve_music_video(
+    client: &reqwest::Client,
+    title: &str,
+    artist: &str,
+    fallback_video_id: &str,
+) -> Result<MusicVideoStream> {
+    let (vid, vtitle, vchannel) = find_best_music_video(client, title, artist, fallback_video_id).await;
+    match resolve_video_stream_for_id(client, &vid, &vtitle, &vchannel).await {
+        Ok(stream) => Ok(stream),
+        Err(_) if vid != fallback_video_id && !fallback_video_id.is_empty() => {
+            resolve_video_stream_for_id(client, fallback_video_id, title, artist).await
+        }
+        Err(e) => Err(e),
+    }
 }

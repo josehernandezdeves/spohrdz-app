@@ -1,7 +1,7 @@
 name: spohrdz
 description: Reproductor de musica personal para Android con motor en Rust y UI personalizable.
 publish_to: 'none'
-version: 2.3.1+24
+version: 2.4.0+25
 
 environment:
   sdk: '>=3.4.0 <4.0.0'
@@ -20,6 +20,8 @@ dependencies:
   shared_preferences: ^2.3.3
   just_audio_windows: ^0.2.4
   record: ^7.2.0
+  video_player: ^2.14.1
+  video_player_win: ^3.3.2
 
 dev_dependencies:
   flutter_test:

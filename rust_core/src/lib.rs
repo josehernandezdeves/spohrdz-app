@@ -541,3 +541,27 @@ pub extern "C" fn spohrdz_recognize_pcm(pcm_ptr: *const u8, len: usize) -> *mut 
         Err(e) => string_to_c_char(ApiResponse::<shazam::ShazamMatch>::err(e)),
     }
 }
+
+#[no_mangle]
+pub extern "C" fn spohrdz_resolve_music_video(
+    title_ptr: *const c_char,
+    artist_ptr: *const c_char,
+    fallback_id_ptr: *const c_char,
+) -> *mut c_char {
+    let title = c_str_to_string(title_ptr);
+    let artist = c_str_to_string(artist_ptr);
+    let fallback_id = c_str_to_string(fallback_id_ptr);
+    let state = match get_state() {
+        Ok(s) => s,
+        Err(e) => return string_to_c_char(ApiResponse::<models::MusicVideoStream>::err(e)),
+    };
+
+    let res = RUNTIME.block_on(async {
+        innertube::resolve_music_video(&state.http, &title, &artist, &fallback_id).await
+    });
+
+    match res {
+        Ok(stream) => string_to_c_char(ApiResponse::success(stream)),
+        Err(e) => string_to_c_char(ApiResponse::<models::MusicVideoStream>::err(e)),
+    }
+}

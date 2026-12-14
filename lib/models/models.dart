@@ -325,3 +325,33 @@ class ShazamMatch {
             : null,
       );
 }
+
+class MusicVideoStream {
+  final String videoId;
+  final String title;
+  final String channel;
+  final String url;
+  final bool isHls;
+  final Map<String, String> headers;
+
+  const MusicVideoStream({
+    required this.videoId,
+    required this.title,
+    required this.channel,
+    required this.url,
+    required this.isHls,
+    this.headers = const {},
+  });
+
+  factory MusicVideoStream.fromJson(Map<String, dynamic> j) {
+    final rawHeaders = j['headers'] as Map<String, dynamic>? ?? const {};
+    return MusicVideoStream(
+      videoId: j['video_id'] as String? ?? '',
+      title: j['title'] as String? ?? '',
+      channel: j['channel'] as String? ?? '',
+      url: j['url'] as String? ?? '',
+      isHls: j['is_hls'] == true,
+      headers: rawHeaders.map((k, v) => MapEntry(k, v.toString())),
+    );
+  }
+}
