@@ -252,6 +252,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen>
         Uri.parse(stream.url),
         httpHeaders: stream.headers,
         formatHint: stream.isHls ? VideoFormat.hls : null,
+        videoPlayerOptions: VideoPlayerOptions(mixWithOthers: true),
       );
       await ctrl.initialize();
       if (!mounted || seq != _videoLoadSeq) {
