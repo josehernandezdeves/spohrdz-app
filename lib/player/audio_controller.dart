@@ -14,10 +14,11 @@ import '../services/supabase_service.dart';
 import '../theme/theme_controller.dart';
 
 class SpohrdzAudioHandler extends BaseAudioHandler with SeekHandler {
-  final AndroidEqualizer equalizer = AndroidEqualizer();
-  final AndroidLoudnessEnhancer loudnessEnhancer = AndroidLoudnessEnhancer();
+  AndroidEqualizer equalizer = AndroidEqualizer();
+  AndroidLoudnessEnhancer loudnessEnhancer = AndroidLoudnessEnhancer();
   AudioPlayer player = AudioPlayer();
   AudioPlayer? _outgoingPlayer;
+  bool _fxDisabledDueToError = false;
 
   int fadeDurationMs = 1200;
   int crossfadeSec = 4;
@@ -43,7 +44,9 @@ class SpohrdzAudioHandler extends BaseAudioHandler with SeekHandler {
   }
 
   AudioPlayer _createConfiguredPlayer({required bool attachFx}) {
-    if (attachFx && Platform.isAndroid) {
+    if (attachFx && Platform.isAndroid && !_fxDisabledDueToError) {
+      equalizer = AndroidEqualizer();
+      loudnessEnhancer = AndroidLoudnessEnhancer();
       return AudioPlayer(
         audioPipeline: AudioPipeline(
           androidAudioEffects: [equalizer, loudnessEnhancer],
@@ -51,6 +54,24 @@ class SpohrdzAudioHandler extends BaseAudioHandler with SeekHandler {
       );
     }
     return AudioPlayer();
+  }
+
+  bool _isAudioFxNativeError(Object e) {
+    final msg = e.toString().toLowerCase();
+    return msg.contains('equalizer') ||
+        msg.contains('audiofx') ||
+        msg.contains('loudnessenhancer') ||
+        msg.contains('getnumberofbands');
+  }
+
+  void _recoverPlayerWithoutFx() {
+    _fxDisabledDueToError = true;
+    final broken = player;
+    final fresh = _createConfiguredPlayer(attachFx: false);
+    player = fresh;
+    _attachPlayerListeners(fresh);
+    unawaited(broken.dispose().catchError((_) {}));
+    debugPrint('[SpohrdzPlayer] Recovered AudioPlayer without Android AudioFX pipeline');
   }
 
   void _attachPlayerListeners(AudioPlayer p) {
@@ -188,6 +209,7 @@ class SpohrdzAudioHandler extends BaseAudioHandler with SeekHandler {
         );
         loaded = true;
       } catch (e) {
+        if (_isAudioFxNativeError(e)) rethrow;
         debugPrint('[SpohrdzPlayer] ExoPlayer URI failed ($e), falling back to Rust cacheAudio...');
       }
 
@@ -292,7 +314,16 @@ class SpohrdzAudioHandler extends BaseAudioHandler with SeekHandler {
       await _rampVolume(player.volume, 0.0, (fadeDurationMs * 0.55).round());
     }
 
-    await _setSourceOnPlayer(player, track, stream);
+    try {
+      await _setSourceOnPlayer(player, track, stream);
+    } catch (e) {
+      if (_isAudioFxNativeError(e)) {
+        _recoverPlayerWithoutFx();
+        await _setSourceOnPlayer(player, track, stream);
+      } else {
+        rethrow;
+      }
+    }
 
     final realDur = player.duration;
     if (realDur != null && mediaItem.value != null) {
